@@ -474,7 +474,9 @@ def prove_authority_reads(settings: Settings) -> list[str]:
     """Grant the smallest read roles, one at a time, then prove writes are refused.
 
     Group membership may already be enough. A role that fixes nothing is revoked.
-    This does not approve a change and does not touch the other project's marker.
+    Incident create is allowed on this instance. Edit and resolve of an incident
+    this user did not create are not. This does not approve a change and does not
+    touch the other project's marker.
     """
     from e2e.accounts import _ensure_role
 
@@ -482,6 +484,7 @@ def prove_authority_reads(settings: Settings) -> list[str]:
     edited: tuple[str, str] | None = None
     with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
         try:
+            _sweep_role_marker(admin)
             user_id = _user_id(admin, settings.sn_authority_user)
             candidates = _read_candidates(admin)
             held = _held_roles(admin, user_id, candidates)
@@ -509,7 +512,8 @@ def prove_authority_reads(settings: Settings) -> list[str]:
             if failed:
                 raise WorldError("authority reads still failed " + ",".join(failed))
             edited = _negative_writes(admin, settings, created)
-            required = [name for name in candidates if name in set(held) | set(kept)]
+            direct = _direct_roles(admin, user_id, candidates)
+            required = [name for name in candidates if name in direct or name in kept]
             print("authority roles=" + (",".join(required) if required else "none"))
             return required
         finally:
@@ -517,7 +521,11 @@ def prove_authority_reads(settings: Settings) -> list[str]:
                 problem_id, original = edited
                 admin.update_record("problem", problem_id, {"short_description": original})
             for table, sys_id in created:
-                _delete_id(admin, table, sys_id)
+                if table == "change_request":
+                    _delete_change(admin, sys_id)
+                else:
+                    _delete_id(admin, table, sys_id)
+            _sweep_role_marker(admin)
 
 
 def _read_candidates(admin: ServiceNowClient) -> list[str]:
@@ -576,8 +584,22 @@ def _grant(admin: ServiceNowClient, user_id: str, role_name: str, ensure: Any) -
     return granted, True
 
 
+def _direct_roles(admin: ServiceNowClient, user_id: str, names: list[str]) -> set[str]:
+    """Candidate roles granted on the user, not inherited from a group or a parent role."""
+    return _matching_roles(admin, user_id, names, inherited=False)
+
+
 def _held_roles(admin: ServiceNowClient, user_id: str, names: list[str]) -> set[str]:
-    """Candidate roles this user already has. Names only."""
+    """Candidate roles this user already has, including inherited ones. Names only."""
+    return _matching_roles(admin, user_id, names, inherited=None)
+
+
+def _matching_roles(
+    admin: ServiceNowClient,
+    user_id: str,
+    names: list[str],
+    inherited: bool | None,
+) -> set[str]:
     found: set[str] = set()
     for role_name in names:
         roles = admin.get_table(
@@ -589,9 +611,12 @@ def _held_roles(admin: ServiceNowClient, user_id: str, names: list[str]) -> set[
         if not roles:
             continue
         role_id = str(roles[0].get("sys_id") or "")
+        query = f"user={user_id}^role={role_id}"
+        if inherited is not None:
+            query += f"^inherited={str(inherited).lower()}"
         existing = admin.get_table(
             "sys_user_has_role",
-            query=f"user={user_id}^role={role_id}",
+            query=query,
             fields=["sys_id"],
             limit=1,
         )
@@ -688,43 +713,41 @@ def _try_query(
     return str(rows[0].get("sys_id") or "")
 
 
+_CHANGE_EDITS = (
+    ("implementation_plan", f"{_READ_MARKER} implementation"),
+    ("backout_plan", f"{_READ_MARKER} backout"),
+    ("test_plan", f"{_READ_MARKER} test"),
+    ("risk", "3"),
+    ("start_date", "2026-12-21 02:00:00"),
+    ("end_date", "2026-12-21 04:00:00"),
+)
+
+
 def _negative_writes(
     admin: ServiceNowClient,
     settings: Settings,
     created: list[tuple[str, str]],
 ) -> tuple[str, str] | None:
-    """Return the problem id and its original text when an edit has to be reverted."""
-    from e2e.counts import PROBLEMS
+    """Return the problem id and its original text when an edit has to be reverted.
 
+    Creating an incident is allowed for any authenticated user. The authority
+    user must still be unable to edit or resolve an incident it did not create,
+    unable to create or edit a problem, and unable to create or edit a change.
+    """
+    from e2e.counts import INCIDENTS, PROBLEMS
+
+    change_id = _change_for_edit(settings)
+    created.append(("change_request", change_id))
     with open_client(
         settings, settings.sn_authority_user, settings.sn_authority_password
     ) as authority:
-        for table in ("incident", "problem", "change_request"):
-            _expect_refused(authority, table, created)
-        _expect_change_api_refused(authority, created)
-        rows = admin.get_table(
-            "problem",
-            query=PROBLEMS,
-            fields=["sys_id", "short_description"],
-            limit=2,
-        )
-        if len(rows) != 1:
-            raise WorldError(f"seeded problems={len(rows)}")
-        problem_id = str(rows[0].get("sys_id") or "")
-        original = str(rows[0].get("short_description") or "")
-        try:
-            authority.update_record(
-                "problem",
-                problem_id,
-                {"short_description": f"{original} {_READ_MARKER}"},
-            )
-        except ServiceNowError as exc:
-            status = exc.status_code if exc.status_code is not None else "none"
-            print(f"authority edit problem status={status}")
-            if status not in {401, 403}:
-                raise WorldError(f"authority edit problem status={status}") from None
-            return None
-        return problem_id, original
+        _expect_incident_writes_refused(admin, settings, authority, INCIDENTS)
+        _expect_refused(authority, "problem", created)
+        edited = _expect_problem_edit_refused(admin, authority, PROBLEMS)
+        _expect_refused(authority, "change_request", created)
+        _expect_change_api_refused(admin, authority, created)
+        _expect_change_edits_refused(admin, authority, change_id)
+        return edited
 
 
 def _expect_refused(
@@ -750,23 +773,218 @@ def _expect_refused(
     raise WorldError(f"authority create {table} status=200")
 
 
+def _expect_incident_writes_refused(
+    admin: ServiceNowClient,
+    settings: Settings,
+    authority: ServiceNowClient,
+    query: str,
+) -> None:
+    rows = admin.get_table(
+        "incident",
+        query=query,
+        fields=["sys_id", "short_description", "state", "incident_state", "close_code"],
+        limit=1,
+    )
+    if not rows:
+        raise WorldError("seeded incidents=0")
+    incident_id = str(rows[0].get("sys_id") or "")
+    creator = str(
+        admin.get_record("incident", incident_id, fields=["sys_created_by"]).get("sys_created_by")
+        or ""
+    )
+    if not creator or creator == settings.sn_authority_user:
+        raise WorldError("probe incident was created by the authority user")
+    original = {
+        "short_description": str(rows[0].get("short_description") or ""),
+        "state": str(rows[0].get("state") or ""),
+        "incident_state": str(rows[0].get("incident_state") or ""),
+        "close_code": str(rows[0].get("close_code") or ""),
+    }
+    _expect_update_refused(
+        admin,
+        authority,
+        "incident",
+        incident_id,
+        {"short_description": f"{original['short_description']} {_READ_MARKER}"},
+        {"short_description": original["short_description"]},
+        "edit incident",
+    )
+    _expect_update_refused(
+        admin,
+        authority,
+        "incident",
+        incident_id,
+        {
+            "state": "6",
+            "incident_state": "6",
+            "close_code": "Solution provided",
+            "close_notes": _READ_MARKER,
+        },
+        {
+            "state": original["state"],
+            "incident_state": original["incident_state"],
+            "close_code": original["close_code"],
+            "close_notes": "",
+        },
+        "resolve incident",
+    )
+
+
+def _expect_problem_edit_refused(
+    admin: ServiceNowClient,
+    authority: ServiceNowClient,
+    query: str,
+) -> tuple[str, str] | None:
+    rows = admin.get_table(
+        "problem",
+        query=query,
+        fields=["sys_id", "short_description"],
+        limit=2,
+    )
+    if len(rows) != 1:
+        raise WorldError(f"seeded problems={len(rows)}")
+    problem_id = str(rows[0].get("sys_id") or "")
+    original = str(rows[0].get("short_description") or "")
+    try:
+        authority.update_record(
+            "problem",
+            problem_id,
+            {"short_description": f"{original} {_READ_MARKER}"},
+        )
+    except ServiceNowError as exc:
+        status = exc.status_code if exc.status_code is not None else "none"
+        print(f"authority edit problem status={status}")
+        if status not in {401, 403}:
+            raise WorldError(f"authority edit problem status={status}") from None
+        return None
+    return problem_id, original
+
+
+def _expect_change_edits_refused(
+    admin: ServiceNowClient,
+    authority: ServiceNowClient,
+    change_id: str,
+) -> None:
+    current = admin.get_record(
+        "change_request",
+        change_id,
+        fields=[name for name, _value in _CHANGE_EDITS],
+    )
+    for name, value in _CHANGE_EDITS:
+        _expect_update_refused(
+            admin,
+            authority,
+            "change_request",
+            change_id,
+            {name: value},
+            {name: str(current.get(name) or "")},
+            f"edit change {name}",
+        )
+
+
+def _expect_update_refused(
+    admin: ServiceNowClient,
+    authority: ServiceNowClient,
+    table: str,
+    sys_id: str,
+    payload: dict[str, str],
+    revert: dict[str, str],
+    label: str,
+) -> None:
+    try:
+        authority.update_record(table, sys_id, payload)
+    except ServiceNowError as exc:
+        status = exc.status_code if exc.status_code is not None else "none"
+        print(f"authority {label} status={status}")
+        if status not in {401, 403}:
+            raise WorldError(f"authority {label} status={status}") from None
+        return
+    admin.update_record(table, sys_id, revert)
+    raise WorldError(f"authority {label} status=200")
+
+
+def _change_for_edit(settings: Settings) -> str:
+    """A change the authority user did not create. The caller deletes it."""
+    body = {
+        "short_description": f"{_READ_MARKER} change edit",
+        "description": _READ_MARKER,
+        "correlation_id": _READ_MARKER,
+    }
+    with open_client(settings, settings.sn_agent_user, settings.sn_agent_password) as agent:
+        try:
+            created = agent.request("POST", "/api/sn_chg_rest/change/normal", json=body)
+        except ServiceNowError as exc:
+            raise http_failure("probe change", exc) from None
+        change_id = _change_id(created)
+        if not change_id:
+            found = agent.get_table(
+                "change_request",
+                query=f"correlation_id={_READ_MARKER}",
+                fields=["sys_id", "sys_created_by"],
+                limit=2,
+            )
+            if len(found) != 1:
+                raise WorldError(f"probe changes={len(found)}")
+            change_id = str(found[0].get("sys_id") or "")
+        creator = str(
+            agent.get_record("change_request", change_id, fields=["sys_created_by"]).get(
+                "sys_created_by"
+            )
+            or ""
+        )
+    if creator != settings.sn_agent_user or creator == settings.sn_authority_user:
+        raise WorldError("probe change creator check failed")
+    return change_id
+
+
+def _sweep_role_marker(admin: ServiceNowClient) -> None:
+    for table in ("incident", "problem", "change_request"):
+        rows = admin.get_table(
+            table,
+            query=f"correlation_idSTARTSWITH{_READ_MARKER}",
+            fields=["sys_id", "correlation_id"],
+            limit=10,
+        )
+        for row in rows:
+            correlation = str(row.get("correlation_id") or "")
+            if not correlation.startswith(_READ_MARKER):
+                continue
+            sys_id = str(row.get("sys_id") or "")
+            if table == "change_request":
+                _delete_change(admin, sys_id)
+            else:
+                _delete_id(admin, table, sys_id)
+
+
 def _expect_change_api_refused(
+    admin: ServiceNowClient,
     authority: ServiceNowClient,
     created: list[tuple[str, str]],
 ) -> None:
+    correlation = f"{_READ_MARKER}-api"
     try:
         payload = authority.request(
             "POST",
             "/api/sn_chg_rest/change/normal",
             json={
-                "short_description": f"{_READ_MARKER} change",
-                "correlation_id": _READ_MARKER,
+                "short_description": f"{correlation} change",
+                "correlation_id": correlation,
             },
         )
     except ServiceNowError as exc:
         status = exc.status_code if exc.status_code is not None else "none"
         print(f"authority create change api status={status}")
-        if status not in {401, 403}:
+        left = admin.get_table(
+            "change_request",
+            query=f"correlation_id={correlation}",
+            fields=["sys_id"],
+            limit=2,
+        )
+        for row in left:
+            created.append(("change_request", str(row.get("sys_id") or "")))
+        if left:
+            raise WorldError(f"authority create change api status={status} left a row") from None
+        if status not in {400, 401, 403}:
             raise WorldError(f"authority create change api status={status}") from None
         return
     sys_id = _change_id(payload) if isinstance(payload, dict) else ""

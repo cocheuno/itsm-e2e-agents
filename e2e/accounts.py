@@ -10,13 +10,28 @@ from e2e.settings import Settings
 
 # Read roles proved necessary for the authority to re-read its evidence.
 # Empty means the group memberships were enough. Never itil, admin, or sn_change_write.
-AUTHORITY_ROLES: tuple[str, ...] = ("sn_incident_read", "sn_problem_read")
+AUTHORITY_ROLES: tuple[str, ...] = (
+    "sn_change_read",
+    "sn_incident_read",
+    "sn_problem_read",
+)
 
+# The platform puts this group back when its membership row is deleted.
+# It grants snc_required_script_writer_permission and no change role.
+PLATFORM_GROUPS = ("Conditional Script Writer",)
+
+# Closed-change reads use sn_change_read. problem_coordinator already contains
+# that role, and it also contains sn_change_write. The direct grant is the
+# role this read proved. The contained write role is not removed.
+PROBLEM_ROLES: tuple[str, ...] = ("problem_coordinator", "sn_change_read")
+
+# Groups that generate an approval row on this build's changes.
+# Assess is the assignment group. Authorize, and emergency, are CAB Approval.
+# Standard changes generate no approval row. Change Management and
+# SYN Payments DevOps are not in that set.
 AUTHORITY_GROUPS = (
     "CAB Approval",
-    "Change Management",
     "SYN Store DevOps",
-    "SYN Payments DevOps",
     "SYN Fulfillment DevOps",
     "SYN Platform Ops",
 )
@@ -43,7 +58,7 @@ def ensure_service_users(
             "problem",
             settings.sn_problem_user,
             settings.sn_problem_password,
-            ("problem_coordinator",),
+            PROBLEM_ROLES,
         ),
         (
             "authority",
@@ -60,6 +75,7 @@ def ensure_service_users(
             role_id = _ensure_role(admin, sys_id, role)
             ledger.create("sys_user_has_role", role_id, role)
         if label == "authority":
+            _retain_groups(admin, sys_id, AUTHORITY_GROUPS)
             for group in AUTHORITY_GROUPS:
                 member_id = _ensure_member(admin, sys_id, group)
                 ledger.create("sys_user_grmember", member_id, group)
@@ -70,6 +86,8 @@ def ensure_service_users(
             ledger.create("sys_user_has_role", basic_id, "snc_basic_auth_api_access")
             print("role snc_basic_auth_api_access granted")
         _record_links(admin, ledger, sys_id)
+        if label == "authority":
+            _retain_groups(admin, sys_id, AUTHORITY_GROUPS)
         if _login(settings, user_name, password) != "ok":
             raise AccountError(f"{label} user login failed")
         ids[label] = sys_id
@@ -177,6 +195,45 @@ def _ensure_role(admin: ServiceNowClient, user_id: str, role_name: str) -> str:
     except ServiceNowError:
         created = admin.create_record("sys_user_has_role", {"user": user_id, "role": role_id})
     return str(created.get("sys_id") or "")
+
+
+def _retain_groups(admin: ServiceNowClient, user_id: str, names: tuple[str, ...]) -> None:
+    """Leave the user in the approval groups. A platform group that cannot be removed stays.
+
+    Other users are not changed. PLATFORM_GROUPS is not added when it is absent.
+    """
+    wanted: set[str] = set()
+    for name in (*names, *PLATFORM_GROUPS):
+        group_id = _group(admin, name)
+        if not group_id:
+            if name in PLATFORM_GROUPS:
+                continue
+            raise AccountError(f"group {name} was not found")
+        wanted.add(group_id)
+    rows = admin.get_table(
+        "sys_user_grmember",
+        query=f"user={user_id}",
+        fields=["sys_id", "group"],
+        limit=50,
+    )
+    for row in rows:
+        group_id = _reference(row.get("group"))
+        if group_id in wanted:
+            continue
+        member_id = str(row.get("sys_id") or "")
+        try:
+            admin.delete_record("sys_user_grmember", member_id)
+        except ServiceNowError as exc:
+            if exc.status_code == 404:
+                continue
+            code = exc.status_code if exc.status_code is not None else "none"
+            raise AccountError(f"membership remove failed HTTP {code}") from None
+
+
+def _reference(value: object) -> str:
+    if isinstance(value, dict):
+        return str(value.get("value") or "")
+    return str(value or "")
 
 
 def _ensure_member(admin: ServiceNowClient, user_id: str, group_name: str) -> str:

@@ -26,6 +26,7 @@ lead_time_business_days:
   normal_moderate: 3
   normal_high: 5
   emergency: 0
+# Names are catalog services. The assignment group is not the service.
 freezes:
-  - {name: "SYN Month-End Close Freeze", services: ["SYN Payments DevOps"]}
+  - {name: "SYN Month-End Close Freeze", services: ["SYN Payments"]}
   - {name: "SYN Holiday Peak Freeze", services: all}

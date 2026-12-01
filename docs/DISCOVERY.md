@@ -90,7 +90,7 @@ Evidence:
 }
 ```
 
-Decision: **verified**. The approval probe user had no direct role (direct_role_count=0). The probe inserted Change Management and CAB Approval. sys_user_grmember read back: Conditional Script Writer, Change Management, CAB Approval. web_service_access_only=true. The change reached Scheduled.
+Decision: **verified**. The approval probe counted direct roles only (`inherited=false`, direct_role_count=0). The same user was a member of Change Management. That group grants `change_manager`, and `change_manager` contains `sn_change_write`. Effective roles are in Phase 4 effective roles below. The probe inserted Change Management and CAB Approval. sys_user_grmember read back: Conditional Script Writer, Change Management, CAB Approval. web_service_access_only=true. The change reached Scheduled.
 
 ## parent
 
@@ -1263,7 +1263,7 @@ After the repair the change-seed incidents match seed 42 at anchor 2026-10-27, 1
 
 ## Phase 4 authority access
 
-The authority user already inherits `change_manager` from the Change Management group. That role contains `sn_change_write`. `sys_user_has_role.inherited` is true for `sn_change_write` and for `sn_change_read`. This phase did not grant either role. `itil`, `admin`, `sn_incident_write`, and `problem_coordinator` are not on the user.
+Before the membership reduction below, the authority user inherited `change_manager` from the Change Management group. That role contains `sn_change_write`. `sys_user_has_role.inherited` is true for `sn_change_write` and for `sn_change_read`. This phase did not grant either role. `itil`, `admin`, `sn_incident_write`, and `problem_coordinator` are not on the user.
 
 Group roles, read from `sys_group_has_role`:
 
@@ -1276,10 +1276,116 @@ Group roles, read from `sys_group_has_role`:
 | SYN Fulfillment DevOps | none |
 | SYN Platform Ops | none |
 
-Before any new grant, a read as this user failed for approvals on the first `SYN-CHG-` change, for the seeded problem, for that problem's work notes, and for an `E2E-INC-` incident. The change, its conflict check, `cmdb_ci`, `cmn_schedule`, and the group `SYN Store DevOps` were readable. The first `SYN-CHG-` change has no `sysapproval_approver` rows. A query for `state=requested^ORstate=approved^ORstate=rejected` returns rows, so the approval table itself is readable. `sn_change_read` and `cmdb_read`, granted one at a time and removed when the failed set did not shrink, were not required. `sn_incident_read` and `sn_problem_read` each shrank the failed set. Both are direct grants (`inherited=false`). `e2e/accounts.py` records those two in `AUTHORITY_ROLES`.
+Before any new grant, a read as this user failed for approvals on the first `SYN-CHG-` change, for the seeded problem, for that problem's work notes, and for an `E2E-INC-` incident. The change, its conflict check, `cmdb_ci`, `cmn_schedule`, and the group `SYN Store DevOps` were readable. The first `SYN-CHG-` change has no `sysapproval_approver` rows. A query for `state=requested^ORstate=approved^ORstate=rejected` returns rows, so the approval table itself is readable. `sn_change_read` and `cmdb_read`, granted one at a time and removed when the failed set did not shrink, were not required. `sn_incident_read` and `sn_problem_read` each shrank the failed set. Both are direct grants (`inherited=false`). At that point `e2e/accounts.py` recorded those two. `sn_change_read` was still inherited from Change Management, so a direct grant did not shrink the failed set. The membership reduction below removed that inherited copy, and a direct `sn_change_read` grant was then required.
 
 `sn_incident_read` contains `cmdb_read`. `sn_problem_read` contains `cmdb_read`. Neither contains `itil` or a write role.
 
 The negative create probe then posted an incident with correlation `E2E-PROBE-role`. The Table API returned HTTP 200. The row was deleted in the same probe. A later count of that correlation on incident, problem, and change_request was 0. Problem create, change create, and the problem edit were not reached.
 
-Two active incident-create ACLs match. One denies the operation unless the user is authenticated. The other is a script. For a record that is not an accepted major incident, the script sets `answer = true`. That is why this user can create an incident without `sn_incident_write` or `itil`. The change-create ACLs name `sn_change_write` and `itil`. The problem-create ACL names `itil`. Those two creates were not sent.
+Two active incident-create ACLs match. One denies the operation unless the user is authenticated. The other is a script. For a record that is not an accepted major incident, the script sets `answer = true`. That is why any authenticated user can create an incident on this PDI. That is accepted as out of the box. The negative probe no longer treats incident create as a failure. It requires that the authority user cannot edit or resolve an incident it did not create, and cannot create or edit a problem.
+
+## Phase 4 effective roles
+
+The lists below are `sys_user_has_role` and `sys_group_has_role` as read on 2026-12-01. Direct means `inherited=false`. Contains is the role closure under `sys_user_role_contains`. The three service users other than the authority user were not changed. Their lists are from the read taken before the authority membership change. The authority list is the read taken after that change.
+
+`syn.svc.incident_agent`
+
+- Direct: `problem_task_analyst`, `sn_incident_write`.
+- `problem_task_analyst` contains: `agent_workspace_user`, `interaction_agent`, `sn_gd_guidance.guidance_user`, `sn_nb_action.next_best_action_user`, `sn_uib_collab.user`, `template_read_global`, `workspace_user`.
+- `sn_incident_write` contains: `agent_workspace_user`, `app_service_user`, `canvas_user`, `cmdb_ms_user`, `cmdb_query_builder`, `cmdb_query_builder_read`, `cmdb_read`, `data_manager_user`, `dependency_views`, `email_client_template_read`, `email_composer`, `interaction_agent`, `sn_cmdb_user`, `sn_gd_guidance.guidance_user`, `sn_incident_read`, `sn_itsm_contact_query`, `sn_nb_action.next_best_action_user`, `sn_sow.it_agent_dashboard_user`, `sn_sow.sow_home`, `sn_sow.sow_list`, `sn_sow.sow_user`, `sn_uib_collab.user`, `template_editor`, `template_read_global`, `view_changer`, `workspace_user`.
+- Group Conditional Script Writer: `snc_required_script_writer_permission`.
+- Inherited: the union of those contains, plus `snc_required_script_writer_permission`.
+
+`syn.svc.problem_agent`
+
+- Direct: `problem_coordinator`.
+- `problem_coordinator` contains: `agent_workspace_user`, `app_service_user`, `canvas_user`, `certification`, `cmdb_ms_user`, `cmdb_query_builder`, `cmdb_query_builder_read`, `cmdb_read`, `data_manager_user`, `dependency_views`, `email_client_template_read`, `email_composer`, `interaction_agent`, `itil`, `problem_task_analyst`, `service_status_subscriber`, `sn_change_read`, `sn_change_write`, `sn_cmdb_user`, `sn_gd_guidance.guidance_user`, `sn_incident_read`, `sn_incident_write`, `sn_itam_recomm.recommendations_read`, `sn_itsm_contact_query`, `sn_nb_action.next_best_action_user`, `sn_problem_read`, `sn_problem_write`, `sn_request_approver_read`, `sn_request_read`, `sn_request_write`, `sn_sla_definition_query`, `sn_sow.it_agent_dashboard_user`, `sn_sow.sow_home`, `sn_sow.sow_list`, `sn_sow.sow_user`, `sn_sttrm_condition_read`, `sn_uib_collab.user`, `snc_platform_rest_api_access`, `task_editor`, `template_editor`, `template_read_global`, `tracked_file_reader`, `view_changer`, `viz_creator`, `workspace_user`.
+- Group Conditional Script Writer: `snc_required_script_writer_permission`.
+- Inherited: that closure plus `snc_required_script_writer_permission`.
+
+`syn.svc.change_agents`
+
+- Direct: `audit_viewer`, `sn_change_write`, `sn_incident_write`. `audit_viewer` contains nothing further. `itil` is not in this closure.
+- `sn_change_write` contains: `agent_workspace_user`, `app_service_user`, `canvas_user`, `cmdb_ms_user`, `cmdb_query_builder`, `cmdb_query_builder_read`, `cmdb_read`, `data_manager_user`, `dependency_views`, `email_client_template_read`, `email_composer`, `interaction_agent`, `sn_change_read`, `sn_cmdb_user`, `sn_gd_guidance.guidance_user`, `sn_nb_action.next_best_action_user`, `sn_sttrm_condition_read`, `sn_uib_collab.user`, `template_editor`, `template_read_global`, `view_changer`, `workspace_user`.
+- `sn_incident_write` contains the same roles listed for the incident user.
+- Group Conditional Script Writer: `snc_required_script_writer_permission`.
+- Inherited: the union of those contains, plus `snc_required_script_writer_permission`.
+
+`syn.svc.change_authority` after the membership reduction:
+
+- Direct: `sn_change_read`, `sn_incident_read`, `sn_problem_read`.
+- `sn_change_read` contains: `agent_workspace_user`, `app_service_user`, `canvas_user`, `cmdb_ms_user`, `cmdb_query_builder`, `cmdb_query_builder_read`, `cmdb_read`, `data_manager_user`, `dependency_views`, `interaction_agent`, `sn_cmdb_user`, `sn_sttrm_condition_read`, `sn_uib_collab.user`, `template_read_global`, `view_changer`, `workspace_user`. It does not contain `sn_change_write`.
+- `sn_incident_read` contains: `agent_workspace_user`, `app_service_user`, `canvas_user`, `cmdb_ms_user`, `cmdb_query_builder`, `cmdb_query_builder_read`, `cmdb_read`, `data_manager_user`, `dependency_views`, `interaction_agent`, `sn_cmdb_user`, `sn_sow.it_agent_dashboard_user`, `sn_sow.sow_home`, `sn_sow.sow_list`, `sn_sow.sow_user`, `sn_uib_collab.user`, `template_read_global`, `view_changer`, `workspace_user`.
+- `sn_problem_read` contains: `agent_workspace_user`, `cmdb_query_builder_read`, `cmdb_read`, `dependency_views`, `interaction_agent`, `sn_uib_collab.user`, `template_read_global`, `view_changer`, `workspace_user`.
+- Groups and the roles on each group: SYN Fulfillment DevOps none, CAB Approval none, Conditional Script Writer `snc_required_script_writer_permission`, SYN Platform Ops none, SYN Store DevOps none.
+- Inherited: `agent_workspace_user`, `app_service_user`, `canvas_user`, `cmdb_ms_user`, `cmdb_query_builder`, `cmdb_query_builder_read`, `cmdb_read`, `data_manager_user`, `dependency_views`, `interaction_agent`, `sn_cmdb_user`, `sn_sow.it_agent_dashboard_user`, `sn_sow.sow_home`, `sn_sow.sow_list`, `sn_sow.sow_user`, `sn_sttrm_condition_read`, `sn_uib_collab.user`, `snc_required_script_writer_permission`, `template_read_global`, `view_changer`, `workspace_user`.
+- Not held: `sn_change_write`, `change_manager`, `itil`, `admin`.
+
+## Phase 4 approval groups
+
+Probe changes used correlation `E2E-PROBE-approval`. The change user created each one, the assignment group and CI were set, and the change was deleted before the probe returned. `probe changes left=0`.
+
+| Case | Assess group | Authorize group |
+|---|---|---|
+| Normal, SYN Store DevOps, `syn-store-checkout` | SYN Store DevOps, requested | CAB Approval, requested |
+| Normal, SYN Fulfillment DevOps, `syn-ful-inventory` | SYN Fulfillment DevOps, requested | CAB Approval, requested |
+| Normal, SYN Platform Ops, `syn-hr-benefits` | SYN Platform Ops, requested | CAB Approval, requested |
+| Emergency, SYN Store DevOps, `syn-store-web` | none | CAB Approval, requested |
+| Standard, template `SYN Standard restart application service`, `syn-stg-lx-001` | none | none |
+
+On the normal cases the change stayed in Assess until the requested approver rows were approved. It then moved to Authorize on its own. A later move to Authorize returned HTTP 400 because the state was already Authorize. The authority user had one requested row at Assess and a second at Authorize. The emergency change had one CAB Approval group and the authority user had one requested row. The standard change had `approval=approved`, no group row, and no approver row.
+
+No probe approval row was named Change Management. No fix-catalog change is owned by SYN Payments DevOps, so that group was not probed. Conditional Script Writer does not generate an approval row.
+
+The authority user was removed from Change Management and from SYN Payments DevOps. `sn_change_write` then had zero `sys_user_has_role` rows. Deleting the Conditional Script Writer membership returned HTTP 200, and the membership was present on the next read. The seed leaves that group in place and does not change its roles. The four approval groups are the enforced set, plus that platform group.
+
+The groups the authority still needs for an approval row grant no roles. This is not the case where a needed group still grants write access to changes. On a new store-normal probe, after the removal, the authority user's own requested row accepted `state=approved` with HTTP 200, and the change moved from Assess to Authorize. That probe change was deleted.
+
+## Phase 4 negative writes
+
+After the membership change, as `syn.svc.change_authority`:
+
+- Edit the short description of an `E2E-INC-` incident this user did not create: HTTP 403.
+- Resolve that incident (`state` 6, close code `Solution provided`): HTTP 403.
+- Create a problem: HTTP 403.
+- Edit the seeded problem's short description: HTTP 403.
+- Create a change through the Table API: HTTP 403.
+- Create a normal change through `/api/sn_chg_rest/change/normal`: HTTP 400, `Could not create Normal Change Request.` The same shape of request succeeds for the change user. Rows left with that correlation: 0.
+- Edit `implementation_plan`, `backout_plan`, `test_plan`, `risk`, `start_date`, and `end_date` on a change created by the change user: HTTP 403 for each field.
+
+The marker was `E2E-PROBE-role`. Residue on incident, problem, and change_request for that marker was 0.
+
+E08 asserts, from `sys_created_by` and `sys_audit`, that the authority user created no change and wrote no `change_request` field. Writes on its own `sysapproval_approver` rows are the allowed exception.
+
+## Other project's users
+
+These four users were only read. Nothing on them was changed. Approval-group membership:
+
+- `syn.svc.e2e_incident`: Conditional Script Writer.
+- `syn.svc.e2e_problem`: Conditional Script Writer.
+- `syn.svc.e2e_change`: Conditional Script Writer.
+- `syn.svc.e2e_approver`: CAB Approval, Change Management, Conditional Script Writer, SYN Fulfillment DevOps, SYN Payments DevOps, SYN Platform Ops. Not a member of SYN Store DevOps.
+
+`syn.svc.e2e_approver` can still be named on a CAB Approval row, a SYN Fulfillment DevOps Assess row, a SYN Platform Ops Assess row, and a Change Management row. It is not a member approver on a SYN Store DevOps Assess row. The normal changes this phase approves use SYN Store DevOps for Assess.
+
+## Phase 4 change read
+
+Signal (c) is a problem-management read. The incident user is not given a change role.
+
+As the incident user, `change_request` with correlation starting `SYN-CHG-` counts 1500. State 3 counts 1455, the same state-3 count as admin. `syn-store-checkout` is visible. The Table API GET of `change_request` returns HTTP 200 and `result` is an empty list. That is why a count succeeds and the row read used by signal (c) is empty.
+
+As the problem user, before any new grant, closed `change_request` rows on `syn-store-checkout` with correlation starting `SYN-CHG-` counted 49. A Table API sample of 5 rows all had `closed_at` set. `problem_coordinator` already contains `sn_change_read`. That inherited role is enough for this read. No smaller role was tried, and no further role was required. The seed also grants `sn_change_read` directly so the read role is named on the user. `cmdb_read` is already in the same closure. The relationship walk did not need another role.
+
+The same user, still before the direct grant, does not stay unable to write a change. `problem_coordinator` contains `sn_change_write` and `itil`. Negative probes, marker `E2E-PROBE-problem`, each returned HTTP 200:
+
+- Table API create of `change_request`.
+- Change REST `POST /api/sn_chg_rest/change/normal`. The row was created. It was deleted.
+- Edit of `implementation_plan`, `backout_plan`, `test_plan`, `risk`, `start_date`, and `end_date` on a change the change user created. Each edit was reverted.
+
+`problem_coordinator` was not removed and its contained roles were not edited. The problem state endpoint requires that role. Residue for the marker was 0.
+
+The service of a CI is not the assignment group on its changes. `cmdb_rel_ci` was read as the problem user. `syn-store-checkout` has 12 children (`Depends on::Used by` and `Runs on::Runs`) and 0 parents. The four service CIs are `SYN Online Store`, `SYN Payments`, `SYN Order Fulfillment`, and `SYN HR Portal`. Each has 0 relationships as parent and 0 as child. The checkout CI has no support group, assignment group, or service column filled. Its class is `cmdb_ci_appl` and its schedule is `SYN Tier-1 Maintenance (Sat 22:00-Sun 04:00)`.
+
+The walk is the risk agent's: from the CI to its parents, depth 3. A `cmdb_ci_service` reached that way is the service. None is reached. The service is then the catalog service of the CI, which is the value `impacted_services` reads from the CI row. For `syn-store-checkout` that catalog service is `SYN Online Store`. The month-end freeze names that catalog service `SYN Payments`, not the assignment group.
+
+Triage still runs as the incident user. It reads the CI class and takes the owning group of the catalog service. It does not read `change_request`. The known-error match still reads articles and the linked problem as the incident user. Problem rows used to judge a scenario are read as the problem user. The authority user still re-reads its own evidence.

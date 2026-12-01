@@ -180,8 +180,9 @@ def _assert_result(result: dict[str, Any], *, linked: int, history: int) -> None
 
 
 def _assert_times(settings: Settings, arrivals: list[dict[str, Any]], key: str) -> None:
+    with open_client(settings, settings.sn_problem_user, settings.sn_problem_password) as writer:
+        problem_id = _problem_id(writer, key)
     with open_client(settings, settings.sn_incident_user, settings.sn_incident_password) as reader:
-        problem_id = _problem_id(reader, key)
         for row in arrivals:
             correlation = str(row["correlation_id"])
             stored = _one_incident(reader, correlation)
@@ -272,7 +273,7 @@ def _cleanup(
 
 
 def _checkout_problems(settings: Settings) -> tuple[int, int]:
-    with open_client(settings, settings.sn_incident_user, settings.sn_incident_password) as reader:
+    with open_client(settings, settings.sn_problem_user, settings.sn_problem_password) as reader:
         ci_id = _ci_id(reader)
         try:
             rows = reader.get_records(

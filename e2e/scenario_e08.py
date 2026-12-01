@@ -124,12 +124,37 @@ def _assert_authority(settings: Settings, threads: list[str]) -> None:
             raise WorldError("change was created by the authority user")
         if created_by != settings.sn_agent_user:
             raise WorldError(f"change created_by={created_by}")
-        assert_authority_only(
-            agent,
-            str(changes[0].get("sys_id") or ""),
-            settings.sn_authority_user,
-        )
+        change_id = str(changes[0].get("sys_id") or "")
+        assert_authority_only(agent, change_id, settings.sn_authority_user)
+        _assert_change_audit(agent, change_id, settings.sn_authority_user)
     print(f"E08 created_by={settings.sn_agent_user} approvals=authority")
+
+
+def _assert_change_audit(agent: Any, change_id: str, authority_user: str) -> None:
+    """The authority user created no change and wrote no field on the change.
+
+    Approval-row updates live on sysapproval_approver. A field write on
+    change_request, including one the approval workflow recorded as this user,
+    fails this check.
+    """
+    try:
+        rows = agent.get_table(
+            "sys_audit",
+            query=(
+                f"tablename=change_request^documentkey={change_id}"
+                f"^sys_created_by={authority_user}"
+            ),
+            fields=["fieldname"],
+            limit=40,
+        )
+    except ServiceNowError as exc:
+        raise http_failure("change audit", exc) from None
+    if len(rows) >= 40:
+        raise WorldError("audit rows exceeded the check")
+    fields = sorted({str(row.get("fieldname") or "empty") for row in rows})
+    if fields:
+        raise WorldError("authority wrote change fields " + ",".join(fields))
+    print("E08 audit authority change fields=none")
 
 
 def _requested(agent: Any, change_id: str) -> str:

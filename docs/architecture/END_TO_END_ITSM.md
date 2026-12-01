@@ -228,14 +228,18 @@ Approval is **delegated change authority**: an agent holds the authority that po
 | ServiceNow user | Duty | Roles (starting point; **to verify**) |
 |---|---|---|
 | `syn.svc.incident_agent` | Triage, workaround, resolve | `sn_incident_write`, `problem_task_analyst` |
-| `syn.svc.problem_agent` | Problems, known errors, RFC request | `problem_coordinator`, knowledge contribution on the Known Error base |
+| `syn.svc.problem_agent` | Problems, known errors, RFC request, closed-change and CI-service evidence | `problem_coordinator` and direct `sn_change_read` |
 | `syn.svc.change_agents` (existing) | Intake, risk, scheduling, deployment, review | Unchanged |
-| `syn.svc.change_authority` | Approves or rejects changes; nothing else | Member of each synthetic assignment group's approver set and of CAB Approval; `approver_user` |
+| `syn.svc.change_authority` | Approves or rejects changes | Direct `sn_change_read`, `sn_incident_read`, `sn_problem_read`. Member of CAB Approval, SYN Store DevOps, SYN Fulfillment DevOps, and SYN Platform Ops |
 | PDI admin | Seed and teardown only | — |
 
-**Separation of duties.** The approving user is never the requesting, assessing or deploying user. Proof on the PDI: every `sysapproval_approver` row on a workflow change has `approver` = the authority user, and the change's `sys_created_by` and state-move audit rows name a different user. A scenario asserts this (§9.2).
+The problem user reads closed changes for signal (c) and reads the CI service from the CMDB. The incident user keeps triage and the known-error match. `problem_coordinator` contains `sn_change_read` and `sn_change_write`. A direct `sn_change_read` grant names the read. The contained write role was not removed: create and edit of a change return HTTP 200 for this user.
 
-**To verify:** that a non-admin user who is a member of the approval group can set its own `sysapproval_approver` row to approved through the Table API, and that the change then advances as it does for a human. Today only the admin test helper does this.
+`approver_user` is not a role on this instance. Phase 0's "no role" count was `sys_user_has_role` rows with `inherited=false` only. Change Management granted `change_manager`, and that role contains `sn_change_write`. The authority user is no longer in Change Management or SYN Payments DevOps. The four groups above grant no roles. The platform puts Conditional Script Writer back when that membership is deleted. That group grants `snc_required_script_writer_permission` only. The user has no `sn_change_write`, `itil`, or `admin`.
+
+**Separation of duties.** The approving user is never the requesting user. Proof on the PDI: the change's `sys_created_by` is the change user, every approved or rejected `sysapproval_approver` row on that change names the authority user, and `sys_audit` has no `change_request` field write by the authority user. Approval-row updates are not change-field writes. E08 asserts this.
+
+**Verified:** the authority user set its own `sysapproval_approver` row to approved through the Table API, and the normal change moved from Assess to Authorize. The roles and groups are the ones in the table above. Details are in `docs/DISCOVERY.md`.
 
 ### 5.3 Change authority
 

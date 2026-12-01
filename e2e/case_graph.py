@@ -233,7 +233,7 @@ def _advance(settings: Settings, reader: Any, writer: Any, case: dict[str, Any])
         return False
     loaded = load_incidents(reader)
     names = ci_names(reader, {str(row.get("cmdb_ci") or "") for row in loaded})
-    world = decision_world(reader)
+    world = decision_world(writer)
     info = world.ci_index.get(case["ci_name"], {})
     print(
         "case ci "

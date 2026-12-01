@@ -112,7 +112,7 @@ def print_decision(
 
 
 def problem_row(settings: Settings, key: str) -> dict[str, Any]:
-    with open_client(settings, settings.sn_incident_user, settings.sn_incident_password) as reader:
+    with open_client(settings, settings.sn_problem_user, settings.sn_problem_password) as reader:
         try:
             rows = reader.get_table(
                 "problem",
@@ -130,7 +130,7 @@ def problem_row(settings: Settings, key: str) -> dict[str, Any]:
 def count_problems_on(settings: Settings, ci_name: str) -> int:
     from e2e.counts import PROBLEMS
 
-    with open_client(settings, settings.sn_incident_user, settings.sn_incident_password) as reader:
+    with open_client(settings, settings.sn_problem_user, settings.sn_problem_password) as reader:
         try:
             cis = reader.get_table("cmdb_ci", query=f"name={ci_name}", fields=["sys_id"], limit=2)
         except ServiceNowError as exc:
