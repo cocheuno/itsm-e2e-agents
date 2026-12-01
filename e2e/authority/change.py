@@ -296,6 +296,7 @@ def _ledger(
             service=service,
             now=parse_utc(clock),
             authority_user=authority_user,
+            subject_id=str(change.get("sys_id") or ""),
         )
     except (ServiceNowError, WorldError):
         return None

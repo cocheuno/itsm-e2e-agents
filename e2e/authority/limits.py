@@ -54,8 +54,13 @@ def rebuild(
     service: str,
     now: datetime,
     authority_user: str,
+    subject_id: str = "",
 ) -> Ledger:
-    """Count this authority's approvals. An unreadable query is not a pass."""
+    """Count this authority's other approvals. An unreadable query is not a pass.
+
+    The change being decided is not an already-open change and does not consume
+    its own seven-day slot. Assess has already approved it before Authorize.
+    """
     try:
         changes = client.get_records(
             "change_request",
@@ -87,6 +92,8 @@ def rebuild(
     breaker = False
     for row in ours:
         change_id = str(row.get("sys_id") or "")
+        if subject_id and change_id == subject_id:
+            continue
         if change_id not in approved:
             continue
         if str(row.get("type") or "").lower() != "normal":

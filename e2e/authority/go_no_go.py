@@ -82,6 +82,7 @@ def evaluate(client: Any, change_id: str, *, authority_user: str) -> GoDecision:
             service=service,
             now=moment,
             authority_user=authority_user,
+            subject_id=change_id,
         )
     except (ServiceNowError, WorldError):
         return _no(CRITERION_UNREADABLE, "autonomy ledger was not readable", moment_text)
