@@ -59,7 +59,7 @@ The change graph tag for this gate is `e2e-case`. The first run wrote three audi
 
 The offline suite, from that repository's own environment, was `174 passed, 14 deselected` in 140.57s. HEAD stayed `811e8fd`. No file there was edited.
 
-With the end-to-end layer loaded and no end-to-end scenario running, `cm-agents scenario run S01` from the change repository passed: 1 passed in 38.95s, state 3, close code `successful`. End-to-end counts were the same before and after: incidents=101 problems=1 articles=1 changes=0, endpoint 1 definition and 2 operations. Its own cleanup left 0 scenario changes and 0 scenario incidents.
+With the end-to-end layer loaded and no end-to-end scenario running, S01 was `pytest -m live tests/live/test_s01.py` from the change repository, then a delete of only that run's thread with the change repository's own delete helpers (`tests/live/s01_gate.py`). `cm-agents scenario run` was not used. The test passed in 141.85s: state 3, close code `successful`, type standard, start `2026-11-08 03:00:00`. End-to-end counts were the same before and after: incidents=101 problems=1 articles=1 changes=0, endpoint 1 definition and 2 operations. The other project's counts stayed incidents 238, problems 1, changes 1, articles 1.
 
 ## PMSYNTH
 

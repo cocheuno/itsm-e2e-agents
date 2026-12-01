@@ -1,9 +1,9 @@
-"""One-off restore of incident fields changed after 2026-11-16 22:18.
+"""One-off restore of incident fields changed by the 2026-11-30 17:00:04 wave.
 
 Not part of the product. The import map has business rules, transform scripts
 other than this restore, and mandatory-field checks off. System work notes
-are left in place. The On Hold incident that the close script resolved is
-not updated.
+are left in place. Records whose correlation starts with SYN-E2E-2026 are
+never updated.
 
 Coalesce is the incident number. An empty correlation cannot coalesce, and
 coalesce on sys_id is not reliable on an import set. The number is never
@@ -34,8 +34,21 @@ from e2e.settings import load_settings
 
 STAGE = "u_syn_e2e_audit_restore"
 MAP_NAME = "SYN-E2E Audit Restore"
-AUDIT_FROM = "2026-11-16 22:18:00"
+# The processed problem.ke_associated event, and a bound that stops before
+# the next day. The November repair is outside this window.
+AUDIT_FROM = "2026-11-30 17:00:00"
+AUDIT_UNTIL = "2026-11-30 18:00:00"
 NOTE_MARK = "Known Error"
+OTHER_PROJECT = "SYN-E2E-2026"
+EXPECTED_NOTED = {
+    "change-seed": 164,
+    "pmsynth": 200,
+    "empty": 67,
+    "e2e": 101,
+    "other-project": 194,
+    "other": 0,
+}
+_RESTORE_GROUPS = ("change-seed", "pmsynth", "empty", "e2e")
 FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
 SKIP_FIELDS = frozenset(
     {
@@ -98,15 +111,21 @@ def canon(field: str, value: object) -> str:
 
 
 def group_of(correlation: str) -> str:
+    if correlation.startswith(OTHER_PROJECT):
+        return "other-project"
     if correlation.startswith("SYN-INC-"):
         return "change-seed"
-    # Persistent rows are E2E-. SYN-E2E- is the previous persistent prefix and
-    # a scenario thread id. Neither is a change-seed prefix.
-    if correlation.startswith("E2E-") or correlation.startswith("SYN-E2E-"):
+    if correlation.startswith("E2E-INC-"):
         return "e2e"
-    if correlation.startswith("PMSYNTH") or correlation == "":
-        return "neither"
+    if correlation.startswith("PMSYNTH"):
+        return "pmsynth"
+    if correlation == "":
+        return "empty"
     return "other"
+
+
+def _window() -> str:
+    return f"sys_created_on>={AUDIT_FROM}^sys_created_on<={AUDIT_UNTIL}"
 
 
 def earliest_values(audits: list[dict[str, Any]]) -> dict[str, str]:
@@ -216,7 +235,7 @@ def _chunks(values: list[str], size: int) -> list[list[str]]:
 def _noted_ids(client: ServiceNowClient) -> list[str]:
     query = (
         "name=incident^element=work_notes^sys_created_by=system"
-        f"^sys_created_on>={AUDIT_FROM}^valueLIKE{NOTE_MARK}"
+        f"^{_window()}^valueLIKE{NOTE_MARK}"
     )
     rows = _pages(client, "sys_journal_field", query, ["element_id"])
     found: list[str] = []
@@ -263,7 +282,7 @@ def _audits(
         query = (
             "tablename=incident^documentkeyIN"
             + ",".join(batch)
-            + f"^sys_created_on>={AUDIT_FROM}^ORDERBYsys_created_on"
+            + f"^{_window()}^ORDERBYsys_created_on"
         )
         print(f"audits batch {index}", flush=True)
         for row in _pages(client, "sys_audit", query, fields):
@@ -294,77 +313,74 @@ def _current_fields(
 def _build_plans(
     identities: dict[str, dict[str, str]],
     desired: dict[str, dict[str, str]],
-    marks: dict[str, set[str]],
     current: dict[str, dict[str, Any]],
-) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
-    victims = [
-        sys_id
-        for sys_id, identity in identities.items()
-        if is_close_script_victim(identity, marks.get(sys_id, set()))
-    ]
-    if len(victims) != 1:
-        raise WorldError(f"close-script exception count is {len(victims)}")
+) -> dict[str, dict[str, str]]:
+    """Restore this wave's groups. The other project's rows are never planned."""
     plans: dict[str, dict[str, str]] = {}
-    groups: dict[str, str] = {}
     for sys_id, identity in identities.items():
-        if sys_id in victims:
-            continue
-        if identity["group"] == "other":
+        if identity["group"] not in _RESTORE_GROUPS:
             continue
         updates = plan_changes(current.get(sys_id, {}), desired.get(sys_id, {}))
         if not updates:
             continue
         plans[sys_id] = updates
-        groups[sys_id] = identity["group"]
-    return plans, {victims[0]: identities[victims[0]]["group"]}
+    return plans
 
 
 def _summarize(
     identities: dict[str, dict[str, str]],
     plans: dict[str, dict[str, str]],
-    victim: str,
 ) -> None:
     noted: Counter[str] = Counter(row["group"] for row in identities.values())
     print(
         "noted"
         f" change-seed={noted['change-seed']}"
-        f" neither={noted['neither']}"
+        f" pmsynth={noted['pmsynth']}"
+        f" empty={noted['empty']}"
         f" e2e={noted['e2e']}"
+        f" other-project={noted['other-project']}"
         f" other={noted['other']}",
         flush=True,
     )
-    if noted["other"]:
-        raise WorldError("noted incidents include a correlation outside the three groups")
-    if noted["change-seed"] != 164 or noted["neither"] != 267 or noted["e2e"] != 8:
-        raise WorldError("noted incident counts are not 164, 267, and 8")
-    identity = identities[victim]
-    print(
-        "exception skipped"
-        f" group={identity['group']}"
-        f" correlation=empty"
-        f" state={identity['state']}"
-        f" active={identity['active']}"
-        " close_code=Resolved by problem",
-        flush=True,
-    )
+    _require_scope(noted)
     field_counts: Counter[tuple[str, str]] = Counter()
     row_counts: Counter[str] = Counter()
     for sys_id, updates in plans.items():
         group = identities[sys_id]["group"]
+        if group not in _RESTORE_GROUPS:
+            raise WorldError("plan included a record that must not be restored")
         row_counts[group] += 1
         for field in updates:
             field_counts[(group, field)] += 1
-    for group in ("change-seed", "neither", "e2e"):
+    for group in _RESTORE_GROUPS:
         print(f"restore rows {group}={row_counts[group]}", flush=True)
+    print("restore rows other-project=0", flush=True)
     for (group, field), count in sorted(field_counts.items()):
         print(f"restore field {group} {field}={count}", flush=True)
 
 
+def _empty_priority(
+    identities: dict[str, dict[str, str]],
+    plans: dict[str, dict[str, str]],
+    current: dict[str, dict[str, Any]],
+) -> None:
+    """Priority moves on empty-correlation rows. Values only, no record ids."""
+    buckets: Counter[str] = Counter()
+    for sys_id, updates in plans.items():
+        if identities[sys_id]["group"] != "empty" or "priority" not in updates:
+            continue
+        have = canon("priority", current.get(sys_id, {}).get("priority"))
+        want = updates["priority"]
+        active = identities[sys_id]["active"]
+        buckets[f"{have or 'empty'}->{want or 'empty'} active={active}"] += 1
+    for key, count in sorted(buckets.items()):
+        print(f"empty priority {key}={count}", flush=True)
+
+
 def _require_scope(noted: Counter[str]) -> None:
-    if noted["change-seed"] != 164 or noted["neither"] != 267 or noted["e2e"] != 8:
-        raise WorldError("refusing to write because the noted counts changed")
-    if noted["other"]:
-        raise WorldError("refusing to write because an unexpected correlation was noted")
+    for group, want in EXPECTED_NOTED.items():
+        if noted[group] != want:
+            raise WorldError(f"noted {group}={noted[group]} expected {want}")
 
 
 def _install_stage(client: ServiceNowClient) -> dict[str, str]:
@@ -566,6 +582,10 @@ def _apply(
     checked = False
     for index, sys_id in enumerate(ordered, start=1):
         identity = identities[sys_id]
+        if identity["group"] not in _RESTORE_GROUPS:
+            raise WorldError("refusing to restore a record outside the repaired groups")
+        if identity["correlation"].startswith(OTHER_PROJECT):
+            raise WorldError("refusing to restore the other project")
         target = _post_one(client, table_name, identity["number"], plans[sys_id])
         if target != sys_id:
             raise WorldError("import updated a different incident")
@@ -601,7 +621,7 @@ def _note_counts(client: ServiceNowClient, identities: dict[str, dict[str, str]]
         for batch in _chunks(sys_ids, _BATCH):
             query = (
                 "name=incident^element=work_notes^sys_created_by=system"
-                f"^sys_created_on>={AUDIT_FROM}^element_idIN" + ",".join(batch)
+                f"^{_window()}^element_idIN" + ",".join(batch)
             )
             try:
                 counts[group] += client.count("sys_journal_field", query)
@@ -610,13 +630,15 @@ def _note_counts(client: ServiceNowClient, identities: dict[str, dict[str, str]]
     print(
         "notes"
         f" change-seed={counts['change-seed']}"
-        f" neither={counts['neither']}"
-        f" e2e={counts['e2e']}",
+        f" pmsynth={counts['pmsynth']}"
+        f" empty={counts['empty']}"
+        f" e2e={counts['e2e']}"
+        f" other-project={counts['other-project']}",
         flush=True,
     )
 
 
-def _query_counts(client: ServiceNowClient) -> None:
+def _query_counts(client: ServiceNowClient) -> Counter[str]:
     try:
         active_closed = client.count("incident", "active=true^stateIN6,7")
         hot = client.count("incident", "active=true^priorityIN1,2")
@@ -624,53 +646,41 @@ def _query_counts(client: ServiceNowClient) -> None:
             "incident",
             "active=true^priorityIN1,2^correlation_idSTARTSWITHSYN-INC-",
         )
-        hot_e2e = client.count(
+        hot_rows = _pages(
+            client,
             "incident",
-            "active=true^priorityIN1,2^correlation_idSTARTSWITHSYN-E2E-",
-        )
-        hot_e2e += client.count(
-            "incident",
-            "active=true^priorityIN1,2^correlation_idSTARTSWITHE2E-",
-        )
-        hot_pm = client.count(
-            "incident",
-            "active=true^priorityIN1,2^correlation_idSTARTSWITHPMSYNTH",
-        )
-        hot_empty = client.count(
-            "incident",
-            "active=true^priorityIN1,2^correlation_idISEMPTY",
+            "active=true^priorityIN1,2",
+            ["correlation_id"],
         )
     except ServiceNowError as exc:
         raise http_failure("count incidents", exc) from None
+    hot_groups: Counter[str] = Counter(
+        group_of(norm(row.get("correlation_id"))) for row in hot_rows
+    )
     print(f"active while resolved or closed={active_closed}", flush=True)
     print(f"open priority 1 or 2={hot}", flush=True)
     print(
         "open priority by correlation"
         f" change-seed={hot_change}"
-        f" e2e={hot_e2e}"
-        f" pmsynth={hot_pm}"
-        f" empty={hot_empty}",
+        f" e2e={hot_groups['e2e']}"
+        f" pmsynth={hot_groups['pmsynth']}"
+        f" empty={hot_groups['empty']}"
+        f" other-project={hot_groups['other-project']}"
+        f" other={hot_groups['other']}",
         flush=True,
     )
-    if active_closed > 50:
-        return
-    rows = _pages(
-        client,
-        "incident",
-        "active=true^stateIN6,7",
-        ["correlation_id", "state", "close_code"],
-    )
-    buckets: Counter[str] = Counter()
-    for row in rows:
-        buckets[group_of(norm(row.get("correlation_id")))] += 1
-    print(
-        "active resolved groups"
-        f" change-seed={buckets['change-seed']}"
-        f" neither={buckets['neither']}"
-        f" e2e={buckets['e2e']}"
-        f" other={buckets['other']}",
-        flush=True,
-    )
+    return hot_groups
+
+
+def _verify_change_seed(client: ServiceNowClient) -> None:
+    """The 164 SYN-INC- rows match seed 42 at the 2026-10-27 anchor."""
+    from e2e.seed_match import change_seed_field_report
+
+    matched, expected, new_ok, bad = change_seed_field_report(client)
+    print(f"change-seed fixture match={matched} of {expected} new={new_ok}", flush=True)
+    if bad or matched != expected or expected != 164 or new_ok != 6:
+        detail = " ".join(f"{field}={count}" for field, count in sorted(bad.items()))
+        raise WorldError(f"change-seed fixture mismatch {detail} new={new_ok}")
 
 
 def run(dry_run: bool) -> int:
@@ -686,18 +696,16 @@ def run(dry_run: bool) -> int:
         identities = _identities(admin, sys_ids)
         if len(identities) != len(sys_ids):
             raise WorldError("a noted incident is no longer present")
-        desired, marks = _audits(admin, sys_ids)
+        desired, _marks = _audits(admin, sys_ids)
         field_names = sorted({field for row in desired.values() for field in row})
         current = _current_fields(admin, sys_ids, field_names)
-        plans, victims = _build_plans(identities, desired, marks, current)
-        victim = next(iter(victims))
-        _summarize(identities, plans, victim)
+        plans = _build_plans(identities, desired, current)
+        _summarize(identities, plans)
+        _empty_priority(identities, plans, current)
         _note_counts(admin, identities)
         if dry_run:
             print("dry-run no writes", flush=True)
             return 0
-        noted = Counter(row["group"] for row in identities.values())
-        _require_scope(noted)
         before = admin.count("incident", "sys_idISNOTEMPTY")
         print("installing restore import", flush=True)
         stage: dict[str, str] = {}
@@ -722,18 +730,20 @@ def run(dry_run: bool) -> int:
         if before != after:
             raise WorldError(f"incident count changed by {after - before}")
         print(f"incident count unchanged={after}", flush=True)
-        kept = admin.get_record(
-            "incident",
-            victim,
-            fields=["state", "active", "close_code", "correlation_id"],
-        )
-        if norm(kept.get("close_code")) != "Resolved by problem":
-            raise WorldError("exception close code changed")
-        if canon("active", kept.get("active")) != "true" or norm(kept.get("state")) != "6":
-            raise WorldError("exception state changed")
-        print("exception still resolved", flush=True)
+        _verify_change_seed(admin)
         print("after", flush=True)
-        _query_counts(admin)
+        hot_groups = _query_counts(admin)
+        if (
+            hot_groups["change-seed"]
+            or hot_groups["pmsynth"]
+            or hot_groups["e2e"]
+            or hot_groups["other"]
+            or hot_groups["empty"] != 21
+        ):
+            raise WorldError(
+                "open priority 1 or 2 is not the 21 empty-correlation rows"
+                " plus the other project"
+            )
         _note_counts(admin, identities)
     return 0
 

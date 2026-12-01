@@ -18,12 +18,11 @@ from e2e.case_graph import Hooks, PolicyOverlay, clear_hooks, configure, last_re
 from e2e.counts import ARTICLES, CHANGES, INCIDENTS, PROBLEMS, format_counts, snapshot
 from e2e.data.backtest import run_backtest
 from e2e.data.fixtures import build_incidents
-from e2e.data.world import MARKER
 from e2e.errors import WorldError
 from e2e.guard import assert_run_quiet, deployment_incident_ids, latest_incident_stamp
 from e2e.instance import http_failure, open_client
 from e2e.paths import repo_root
-from e2e.scenario_records import delete_scenario_threads, delete_unkept
+from e2e.scenario_records import delete_exact_changes, delete_scenario_threads, delete_unkept
 from e2e.settings import Settings
 from e2e.simulator.deliver import delete_staging, deliver_arrivals
 from e2e.simulator.registry import clear as clear_delivered
@@ -270,8 +269,8 @@ def _cleanup(
     with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
         if threads:
             delete_scenario_threads(admin, list(threads))
+        delete_exact_changes(admin, CHANGES, keep[f"change_request:{CHANGES}"])
         for table, query in (
-            ("change_request", CHANGES),
             ("incident", INCIDENTS),
             ("kb_knowledge", ARTICLES),
             ("kb_template_known_error_article", ARTICLES),
@@ -287,7 +286,7 @@ def _checkout_problems(settings: Settings) -> tuple[int, int]:
         try:
             rows = reader.get_records(
                 "problem",
-                query=f"correlation_idSTARTSWITH{MARKER}PRB^cmdb_ci={ci_id}",
+                query=f"{PROBLEMS}^cmdb_ci={ci_id}",
                 fields=["sys_id"],
                 page_size=20,
                 max_records=20,

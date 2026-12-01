@@ -74,14 +74,19 @@ def test_thread_id_rejects_seed_prefixes_and_persistent_ids() -> None:
 
 
 def test_counts_split_persistent_rows_from_thread_ids() -> None:
-    assert INCIDENTS == "correlation_idSTARTSWITHE2E-INC"
-    assert PROBLEMS == "correlation_idSTARTSWITHE2E-PRB"
+    assert INCIDENTS == "correlation_idSTARTSWITHE2E-INC-"
+    assert PROBLEMS == "correlation_idSTARTSWITHE2E-PRB-"
     assert ARTICLES == "short_descriptionSTARTSWITHE2E-"
     assert "SYN" not in INCIDENTS
     assert "SYN" not in PROBLEMS
     assert "SYN" not in ARTICLES
-    assert CHANGES.startswith("correlation_idSTARTSWITHSYN-E2E-")
+    assert CHANGES == "correlation_idSTARTSWITHSYN-E2E-E2E-"
+    theirs = "SYN-E2E-20261120-0256-P01"
+    assert not theirs.startswith("SYN-E2E-E2E-")
+    assert THREAD_ID.fullmatch(theirs) is None
+    assert THREAD_ID.fullmatch("SYN-E2E-E2E-ab12cd34-CHG-2")
     assert "SYN-CHG-" not in LEGACY_INCIDENTS
     assert "SYN-INC-" not in LEGACY_INCIDENTS
+    assert "SYN-E2E-2026" not in LEGACY_INCIDENTS
     assert "CHG-" not in LEGACY_INCIDENTS
     assert "CHG-" not in LEGACY_PROBLEMS

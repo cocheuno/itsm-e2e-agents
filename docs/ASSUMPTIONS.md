@@ -77,3 +77,17 @@ End-to-end incidents leave `business_service` empty so detection groups by CI. T
 ## Fix plans
 
 The fix catalog supplies every plan. The agents do not write a free-form implementation plan, backout plan, or test plan.
+
+## Shared instance
+
+A second project writes to this PDI. Its correlation starts with `SYN-E2E-2026`, and its article short description starts with `[SYN-E2E-20261120-0256-P01]`. Its service users are `syn.svc.e2e_incident`, `syn.svc.e2e_problem`, `syn.svc.e2e_change`, and `syn.svc.e2e_approver`. This build does not modify or delete those records.
+
+Decisions read the change seed (`SYN-CHG-`, `SYN-OPEN-`, `SYN-REL-`, `SYN-INC-`) and this build only (`E2E-INC-`, `E2E-PRB-`, and a change thread `SYN-E2E-E2E-` plus 8 hex digits plus `-CHG-` and an attempt). Signal (c) stays on the change-world generator, and that list is filtered the same way. An open priority 1 or 2 check in the change authority, the same check in go/no-go, and the cap and breaker ledger use that filter when they read ServiceNow. Those three are not built yet. The other project's rows are not inputs.
+
+The authority approves only a change whose correlation is this build's thread id. A scenario that approves a change fails if any approval row on that change was approved or rejected by a user other than `syn.svc.change_authority`.
+
+## Change-repository scenarios
+
+Do not run `cm-agents scenario` on this PDI. Its clean-up deletes every `SYN-` change and incident that is not seed data, including the other project's. When a gate needs a change-repository scenario, run that repository's live test with pytest, then delete only that scenario's records by their exact thread id, using that repository's delete helpers. Do not edit the change repository to do it. S01 is `tests/live/test_s01.py` in the change repository, followed by `tests/live/s01_gate.py` in this repository.
+
+A full `cm-agents` teardown and seed is part of the Phase 6 gate. It sweeps `correlation_idSTARTSWITHSYN-` and would remove the other project's incidents and change. That run needs an agreed window with the other project.

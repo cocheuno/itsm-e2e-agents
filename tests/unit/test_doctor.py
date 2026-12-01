@@ -36,6 +36,25 @@ def test_close_script_targets_fail_the_doctor() -> None:
     )
 
 
+def test_known_error_event_and_seed_fields_fail_the_doctor() -> None:
+    assert not doctor_ok(
+        admin_ok=True,
+        email_ok=True,
+        agent_login="ok",
+        seed_changes=10,
+        pins_ok=True,
+        ke_clear=False,
+    )
+    assert not doctor_ok(
+        admin_ok=True,
+        email_ok=True,
+        agent_login="ok",
+        seed_changes=10,
+        pins_ok=True,
+        seed_fields_ok=False,
+    )
+
+
 def test_change_agent_and_seed_are_required() -> None:
     assert not doctor_ok(
         admin_ok=True,

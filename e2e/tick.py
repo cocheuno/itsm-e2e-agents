@@ -28,6 +28,7 @@ from cm_agents.data.generate import SERVICE_BY_NAME
 from cm_agents.servicenow.client import ServiceNowError
 
 from e2e.adapters.incident import ci_names, stamp
+from e2e.counts import INCIDENTS
 from e2e.data.fixtures import change_world
 from e2e.data.world import CATEGORY_BY_CI_CLASS, MARKER
 from e2e.errors import WorldError
@@ -124,7 +125,7 @@ def _triage_open(settings: Settings) -> dict[str, int]:
         try:
             rows = client.get_records(
                 "incident",
-                query=f"correlation_idSTARTSWITH{MARKER}INC^state=1",
+                query=f"{INCIDENTS}^state=1",
                 fields=_FIELDS,
                 page_size=50,
                 max_records=50,
@@ -467,7 +468,7 @@ def _caller(client) -> str:
     try:
         rows = client.get_table(
             "incident",
-            query=f"correlation_idSTARTSWITH{MARKER}INC^caller_idISNOTEMPTY",
+            query=f"{INCIDENTS}^caller_idISNOTEMPTY",
             fields=["caller_id"],
             limit=1,
         )

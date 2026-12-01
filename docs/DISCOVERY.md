@@ -1239,3 +1239,24 @@ Deleting a change clears `problem.rfc`. The harness deletes the change before th
 ### PMSYNTH
 
 The incident user read 200 incidents whose correlation starts with `PMSYNTH`. Nothing was written. CI precision was 0.571 and recall was 1.000: 7 candidates, 4 expected. Incident precision was 0.687 and recall was 1.000. The answer key's expected CIs are `db-prod-01`, `mail-01`, `payroll-app-01`, and `vpn-gw-01`. The three false candidates are `core-sw-01`, `crmdb`, and `sp-web-01`. None of the expected CIs were missed.
+
+## Shared PDI
+
+A second project also writes to this instance. Its marker is the correlation `SYN-E2E-20261120-0256` and the article short description prefix `[SYN-E2E-20261120-0256-P01]`. The service users `syn.svc.e2e_incident`, `syn.svc.e2e_problem`, `syn.svc.e2e_change`, and `syn.svc.e2e_approver` exist, each with web service access only.
+
+The footprint that is not this build:
+
+- 238 incidents, correlation exactly `SYN-E2E-20261120-0256`, created by the PDI admin account. 194 were created on 2026-11-20, state 7, active false. 44 were created on 2026-12-01, state 6, active true. States 1 and 2 were 0. `syn.svc.e2e_incident` created none of these rows.
+- One problem, PRB0040069, state 107, correlation `SYN-E2E-20261120-0256-P01`, created 2026-11-30 16:59:30 by `syn.svc.e2e_problem`. Known error is true. The short description starts with `[SYN-E2E-20261120-0256-P01]`.
+- One article, KB0010024, created 2026-11-30 17:00:04 by `syn.svc.e2e_problem`. The correlation is empty. The short description starts with `[SYN-E2E-20261120-0256-P01]`. The template row is the same article, counted once.
+- One change, CHG0047204, state 3, approval approved, close code successful, type normal, risk 4. The short description is `SYN fix log_growth on syn-ful-db-prd-01`. The correlation is `SYN-E2E-20261120-0256-P01`. It was created 2026-11-30 17:00:09 by `syn.svc.e2e_change`, which is also opened by and requested by. Twenty approval rows: two approved, both by `syn.svc.e2e_approver`, at 2026-11-30 17:00:58 and 2026-12-01 01:05:05, and eighteen not required. This build did not approve it. The local change-repository checkpoint and audit log have no thread for that correlation.
+
+### Wave of 2026-11-30
+
+`problem.ke_associated` was processed at 2026-11-30 17:00:04. The system work-note action wrote 727 Known Error notes on 726 incidents in that hour: 194 with correlation `SYN-E2E-20261120-0256`, 200 `PMSYNTH`, 164 `SYN-INC-`, 101 `E2E-INC-`, and 67 with an empty correlation. The 44 incidents created on 2026-12-01 were not in that set. Before the repair, 158 of the 164 change-seed incidents no longer matched seed 42. Open priority 1 or 2 was 117: 84 change-seed, 21 empty correlation, and 12 of the other project's.
+
+### Repair
+
+The one-off import `u_syn_e2e_audit_restore` restored audited old values with business rules off, for the window 2026-11-30 17:00:00 through 18:00:00. It wrote 158 change-seed rows (active 158, state 144, activity_due 10) and 38 empty-correlation rows (activity_due 17, company 10, priority 17, each priority 4 back to 5). The 200 `PMSYNTH` rows and the 101 `E2E-INC-` rows had notes and no field change, so they were not written. The other project's 194 noted incidents were not written. System work notes were left: change-seed 164, PMSYNTH 200, empty 68, E2E-INC- 101, other project 194. The incident count stayed 770. The import table, map, and dictionary were removed.
+
+After the repair the change-seed incidents match seed 42 at anchor 2026-10-27, 164 of 164, including the 6 that were New. Open priority 1 or 2 is 33: 21 empty-correlation rows and 12 of the other project's. Change-seed, PMSYNTH, and E2E-INC- contribute 0. Active while resolved or closed is 44, the other project's 2026-12-01 rows.

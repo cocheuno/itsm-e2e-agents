@@ -75,6 +75,34 @@ def delete_unkept(admin: ServiceNowClient, table: str, query: str, keep: set[str
     return removed
 
 
+def delete_exact_changes(
+    admin: ServiceNowClient,
+    query: str,
+    keep: set[str],
+) -> int:
+    """Delete changes in `query` whose correlation is exactly a scenario thread."""
+    try:
+        found = admin.get_records(
+            "change_request",
+            query=query,
+            fields=["sys_id", "correlation_id"],
+            page_size=100,
+            max_records=200,
+        )
+    except ServiceNowError as exc:
+        raise http_failure("query change", exc) from None
+    thread_ids: list[str] = []
+    for row in found:
+        sys_id = str(row.get("sys_id") or "")
+        correlation = str(row.get("correlation_id") or "")
+        if sys_id in keep or not THREAD_ID.fullmatch(correlation):
+            continue
+        thread_ids.append(correlation)
+    if thread_ids:
+        delete_scenario_threads(admin, thread_ids)
+    return len(thread_ids)
+
+
 def delete_scenario_threads(admin: ServiceNowClient, thread_ids: list[str]) -> None:
     """Delete the change and the deployment incident for each thread id."""
     for thread_id in thread_ids:

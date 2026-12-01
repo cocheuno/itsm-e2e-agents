@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from cm_agents.servicenow.client import ServiceNowClient, ServiceNowError
 
-from e2e.data.world import MARKER
+from e2e.counts import INCIDENTS
 from e2e.errors import WorldError
 from e2e.instance import http_failure
 from e2e.scenario_records import require_thread_id
@@ -24,7 +24,7 @@ def e2e_incident_ids(client: ServiceNowClient) -> set[str]:
     try:
         rows = client.get_records(
             "incident",
-            query=f"correlation_idSTARTSWITH{MARKER}INC",
+            query=INCIDENTS,
             fields=["sys_id"],
             page_size=200,
             max_records=500,
@@ -71,27 +71,40 @@ def latest_incident_stamp(client: ServiceNowClient) -> str:
     return str(rows[0].get("sys_updated_on") or "")
 
 
-def count_updated_outside(
+def outside_update_message(rows: list[dict[str, str]]) -> str:
+    """One line per offending incident. The sys_id is not included."""
+    lines = [f"incidents updated outside this run={len(rows)}"]
+    for row in rows:
+        correlation = row.get("correlation_id") or "empty"
+        lines.append(
+            f"number={row.get('number') or ''} "
+            f"correlation={correlation} "
+            f"updated_by={row.get('sys_updated_by') or ''}"
+        )
+    return "\n".join(lines)
+
+
+def updated_outside(
     client: ServiceNowClient,
     *,
     start: str,
     end: str,
     allowed: set[str],
-) -> int:
+) -> list[dict[str, str]]:
     """Incidents updated in `(start, end]` whose sys_id is not in `allowed`."""
     if not end:
-        return 0
+        return []
     query = f"sys_updated_on<={end}"
     if start:
         query = f"sys_updated_on>{start}^{query}"
-    found = 0
+    found: list[dict[str, str]] = []
     offset = 0
     while offset <= 20000:
         try:
             page = client.get_table(
                 "incident",
                 query=query,
-                fields=["sys_id"],
+                fields=["sys_id", "number", "correlation_id", "sys_updated_by"],
                 limit=_PAGE,
                 offset=offset,
             )
@@ -100,11 +113,28 @@ def count_updated_outside(
         for row in page:
             sys_id = str(row.get("sys_id") or "")
             if sys_id and sys_id not in allowed:
-                found += 1
+                found.append(
+                    {
+                        "number": str(row.get("number") or ""),
+                        "correlation_id": str(row.get("correlation_id") or ""),
+                        "sys_updated_by": str(row.get("sys_updated_by") or ""),
+                    }
+                )
         if len(page) < _PAGE:
             return found
         offset += _PAGE
     raise WorldError("outside incident updates exceeded the page limit")
+
+
+def count_updated_outside(
+    client: ServiceNowClient,
+    *,
+    start: str,
+    end: str,
+    allowed: set[str],
+) -> int:
+    """Incidents updated in `(start, end]` whose sys_id is not in `allowed`."""
+    return len(updated_outside(client, start=start, end=end, allowed=allowed))
 
 
 def assert_run_quiet(
@@ -113,7 +143,7 @@ def assert_run_quiet(
     allowed: set[str],
 ) -> int:
     end = latest_incident_stamp(client)
-    found = count_updated_outside(client, start=start, end=end, allowed=allowed)
+    found = updated_outside(client, start=start, end=end, allowed=allowed)
     if found:
-        raise WorldError(f"incidents updated outside this run={found}")
-    return found
+        raise WorldError(outside_update_message(found))
+    return 0

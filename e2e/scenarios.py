@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from e2e.doctor import run_doctor
 from e2e.errors import WorldError
 from e2e.instance import open_client
 from e2e.scenario_records import delete_scenario_threads
@@ -53,6 +54,10 @@ def execute_scenario(
 
 
 def run_scenarios(settings: Settings, name: str) -> int:
+    report = run_doctor(settings)
+    print(report.text())
+    if not report.ok:
+        raise WorldError("doctor failed before scenario")
     for scenario in scenario_names(name):
         threads: list[str] = []
         execute_scenario(

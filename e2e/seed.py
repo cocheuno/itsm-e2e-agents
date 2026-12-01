@@ -19,7 +19,7 @@ from cm_agents.data.manifest import add_artifact, add_record, new_manifest, save
 from cm_agents.servicenow.client import ServiceNowClient, ServiceNowError
 
 from e2e.accounts import ensure_service_users
-from e2e.counts import format_counts, snapshot
+from e2e.counts import INCIDENTS, PROBLEMS, format_counts, snapshot
 from e2e.data.fixtures import seeded_incidents
 from e2e.data.ground_truth import problem_key, write_ground_truth
 from e2e.data.history import Ledger
@@ -54,6 +54,10 @@ _SETTLE_LIMIT = 16
 
 
 def run_seed(settings: Settings) -> int:
+    report = run_doctor(settings)
+    print(report.text())
+    if not report.ok:
+        raise WorldError("doctor failed before seed")
     ground = write_ground_truth()
     print("ground truth written")
     seeded = seeded_incidents()
@@ -588,7 +592,7 @@ def _import_history(
         str(row.get("correlation_id") or "")
         for row in admin.get_records(
             "incident",
-            query=f"correlation_idSTARTSWITH{MARKER}INC",
+            query=INCIDENTS,
             fields=["correlation_id"],
             page_size=200,
             max_records=500,
@@ -966,7 +970,7 @@ def _note_closed_history(
 def _stored_incidents(admin: ServiceNowClient) -> dict[str, dict[str, Any]]:
     rows = admin.get_records(
         "incident",
-        query=f"correlation_idSTARTSWITH{MARKER}INC",
+        query=INCIDENTS,
         fields=[
             "sys_id",
             "correlation_id",
@@ -1130,7 +1134,7 @@ def _sweep(
         manifest,
         ledger,
         "problem",
-        f"correlation_idSTARTSWITH{MARKER}PRB",
+        PROBLEMS,
         "records",
         "problem",
         record_table="problem",
@@ -1160,7 +1164,7 @@ def _sweep(
         manifest,
         ledger,
         "incident",
-        f"correlation_idSTARTSWITH{MARKER}INC",
+        INCIDENTS,
         "records",
         "incident",
         record_table="incident",

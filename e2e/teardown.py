@@ -5,32 +5,34 @@ from __future__ import annotations
 from cm_agents.servicenow.client import ServiceNowClient, ServiceNowError
 
 from e2e.accounts import delete_service_users
-from e2e.counts import format_counts, snapshot
+from e2e.counts import ARTICLES, INCIDENTS, PROBLEMS, format_counts, snapshot
 from e2e.data.history import Ledger
-from e2e.data.world import MARKER
 from e2e.errors import WorldError
 from e2e.instance import http_failure, open_client
 from e2e.paths import manifest_path
+from e2e.scenario_records import THREAD_ID, delete_scenario_threads
 from e2e.settings import Settings
 from e2e.state_api import endpoint_counts, remove
 
 STAGE = "u_syn_e2e_inc_import"
 MAP_NAME = "SYN-E2E Incident Import"
 # Previous persistent prefix. These name INC, PRB, PROBE, and INJECT only.
-# A live thread id is SYN-E2E-<case>-CHG-<attempt> and does not match them.
-# The four change-seed prefixes do not match them either.
+# SYN-E2E-2026 does not match. A bare SYN-E2E- prefix is not used.
 LEGACY_INCIDENTS = (
-    "correlation_idSTARTSWITHSYN-E2E-INC"
+    "correlation_idSTARTSWITHSYN-E2E-INC-"
     "^ORcorrelation_idSTARTSWITHSYN-E2E-PROBE"
     "^ORcorrelation_idSTARTSWITHSYN-E2E-INJECT"
-    "^ORshort_descriptionSTARTSWITHSYN-E2E-"
 )
 LEGACY_PROBLEMS = (
-    "correlation_idSTARTSWITHSYN-E2E-PRB"
+    "correlation_idSTARTSWITHSYN-E2E-PRB-"
     "^ORcorrelation_idSTARTSWITHSYN-E2E-PROBE"
-    "^ORshort_descriptionSTARTSWITHSYN-E2E-"
 )
-LEGACY_TEXT = "short_descriptionSTARTSWITHSYN-E2E-"
+LEGACY_TEXT = (
+    "short_descriptionSTARTSWITHSYN-E2E-INC-"
+    "^ORshort_descriptionSTARTSWITHSYN-E2E-PRB-"
+    "^ORshort_descriptionSTARTSWITHSYN-E2E-PROBE"
+    "^ORshort_descriptionSTARTSWITHSYN-E2E-INJECT"
+)
 
 
 def run_teardown(settings: Settings) -> int:
@@ -49,14 +51,16 @@ def run_teardown(settings: Settings) -> int:
         counts = snapshot(admin)
         _users_gone(admin, settings)
     print(f"teardown: {format_counts(counts)}")
+    # snapshot uses this build's exact markers. Another project's rows stay
+    # and do not fail this check.
     if any(counts[key] not in {0, None} for key in counts):
         raise WorldError(f"teardown left rows: {format_counts(counts)}")
     return 0
 
 
 def _clear_parents(admin: ServiceNowClient, settings: Settings) -> None:
-    _clear_parent_query(admin, settings, f"correlation_idSTARTSWITH{MARKER}^parentISNOTEMPTY")
-    _clear_parent_query(admin, settings, "correlation_idSTARTSWITHSYN-E2E-INC^parentISNOTEMPTY")
+    _clear_parent_query(admin, settings, f"{INCIDENTS}^parentISNOTEMPTY")
+    _clear_parent_query(admin, settings, "correlation_idSTARTSWITHSYN-E2E-INC-^parentISNOTEMPTY")
 
 
 def _clear_parent_query(admin: ServiceNowClient, settings: Settings, query: str) -> None:
@@ -97,38 +101,38 @@ def _clear_parent_query(admin: ServiceNowClient, settings: Settings, query: str)
 
 
 def _delete_records(admin: ServiceNowClient, ledger: Ledger) -> None:
-    text = f"short_descriptionSTARTSWITH{MARKER}"
-    correlation = f"correlation_idSTARTSWITH{MARKER}"
-    _delete_query(admin, ledger, "incident", f"{text}^OR{correlation}", "incident")
+    _delete_query(admin, ledger, "incident", INCIDENTS, "incident")
     _delete_query(admin, ledger, "incident", LEGACY_INCIDENTS, "legacy incident")
-    _delete_query(admin, ledger, "problem", f"{text}^OR{correlation}", "problem")
+    _delete_query(admin, ledger, "problem", PROBLEMS, "problem")
     _delete_query(admin, ledger, "problem", LEGACY_PROBLEMS, "legacy problem")
     for table in ("kb_knowledge", "kb_template_known_error_article"):
-        _delete_query(admin, ledger, table, text, "article")
+        _delete_query(admin, ledger, table, ARTICLES, "article")
         _delete_query(admin, ledger, table, LEGACY_TEXT, "legacy article")
-    changes = admin.get_records(
-        "change_request",
-        query=f"{text}^OR{correlation}",
-        fields=["sys_id", "state"],
-        page_size=50,
-        max_records=50,
-    )
-    for change in changes:
-        change_id = str(change.get("sys_id") or "")
-        for table, query, name in (
-            ("sysapproval_approver", f"sysapproval={change_id}", "approval"),
-            ("sysapproval_group", f"parent={change_id}", "approval group"),
-            ("change_task", f"change_request={change_id}^ORparent={change_id}", "change task"),
-            ("task_ci", f"task={change_id}", "task ci"),
-        ):
-            _delete_query(admin, ledger, table, query, name)
-        state = str(change.get("state") or "")
-        ledger.delete("change_request", change_id, "change")
-        try:
-            admin.delete_record("change_request", change_id)
-        except ServiceNowError as exc:
-            code = exc.status_code if exc.status_code is not None else "none"
-            raise WorldError(f"change delete failed HTTP {code} state={state}") from None
+    threads = _our_threads(admin)
+    if threads:
+        delete_scenario_threads(admin, threads)
+        for thread_id in threads:
+            ledger.delete("change_request", thread_id, "change")
+
+
+def _our_threads(admin: ServiceNowClient) -> list[str]:
+    """Scenario thread ids only. SYN-E2E-2026 does not match the prefix."""
+    try:
+        rows = admin.get_records(
+            "change_request",
+            query="correlation_idSTARTSWITHSYN-E2E-E2E-",
+            fields=["correlation_id"],
+            page_size=100,
+            max_records=200,
+        )
+    except ServiceNowError as exc:
+        raise http_failure("query change", exc) from None
+    found: list[str] = []
+    for row in rows:
+        correlation = str(row.get("correlation_id") or "")
+        if THREAD_ID.fullmatch(correlation):
+            found.append(correlation)
+    return found
 
 
 def _remove_endpoint(admin: ServiceNowClient, ledger: Ledger) -> None:

@@ -22,6 +22,7 @@ from e2e.data.world import (
     SEED,
     category_for_class,
 )
+from e2e.scope import select_decision_rows
 
 INJECT = f"{MARKER}INJECT"
 
@@ -182,19 +183,21 @@ def _row(
 def change_world(anchor: str = ANCHOR) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
     """Closed changes and the CI class/service index from the change repository's generator."""
     fixtures = generate(SEED, parse_anchor(anchor))
-    changes = [
-        {
-            "key": str(row.get("key") or ""),
-            "cmdb_ci": str(row["cmdb_ci"]),
-            "ci_class": str(row["ci_class"]),
-            "state": str(row["state"]),
-            "closed_at": str(row["closed_at"]),
-            "short_description": str(row["short_description"]),
-            "service": str(row.get("service") or ""),
-        }
-        for row in fixtures["changes"]
-        if str(row.get("state") or "") == "3" and row.get("closed_at")
-    ]
+    changes = select_decision_rows(
+        [
+            {
+                "key": str(row.get("key") or ""),
+                "cmdb_ci": str(row["cmdb_ci"]),
+                "ci_class": str(row["ci_class"]),
+                "state": str(row["state"]),
+                "closed_at": str(row["closed_at"]),
+                "short_description": str(row["short_description"]),
+                "service": str(row.get("service") or ""),
+            }
+            for row in fixtures["changes"]
+            if str(row.get("state") or "") == "3" and row.get("closed_at")
+        ]
+    )
     ci_index = {
         str(row["name"]): {
             "ci_class": str(row["ci_class"]),

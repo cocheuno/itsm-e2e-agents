@@ -8,8 +8,7 @@ from cm_agents.clock import pin
 from cm_agents.data.import_time import UTC
 from cm_agents.servicenow.client import ServiceNowError
 
-from e2e.counts import format_counts, snapshot
-from e2e.data.world import MARKER
+from e2e.counts import PROBLEMS, format_counts, snapshot
 from e2e.doctor import run_doctor
 from e2e.errors import WorldError
 from e2e.instance import http_failure, open_client
@@ -107,7 +106,7 @@ def _prove_journal(admin, first: dict, second: dict) -> None:
     try:
         problems = admin.get_table(
             "problem",
-            query=f"correlation_idSTARTSWITH{MARKER}PRB",
+            query=PROBLEMS,
             fields=["workaround"],
             limit=2,
         )
@@ -162,7 +161,7 @@ def _article_field_empty(admin) -> None:
     try:
         rows = admin.get_table(
             "problem",
-            query=f"correlation_idSTARTSWITH{MARKER}PRB",
+            query=PROBLEMS,
             fields=["primary_known_error_article"],
             limit=5,
         )

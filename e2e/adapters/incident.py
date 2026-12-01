@@ -11,11 +11,13 @@ from typing import Any
 from cm_agents.data.import_time import parse_utc
 from cm_agents.servicenow.client import ServiceNowError
 
+from e2e.counts import INCIDENTS
 from e2e.data.fixtures import change_world
 from e2e.data.signals import parse_opened, signals_for
-from e2e.data.world import JOB_SCHEDULE, LOOKBACK_DAYS, MARKER
+from e2e.data.world import JOB_SCHEDULE, LOOKBACK_DAYS
 from e2e.errors import WorldError
 from e2e.instance import http_failure
+from e2e.scope import select_decision_rows
 
 INCIDENT_FIELDS = [
     "sys_id",
@@ -59,7 +61,7 @@ def load_incidents(reader: Any) -> list[dict[str, Any]]:
     try:
         return reader.get_records(
             "incident",
-            query=f"correlation_idSTARTSWITH{MARKER}INC",
+            query=INCIDENTS,
             fields=INCIDENT_FIELDS,
             page_size=200,
             max_records=500,
@@ -166,6 +168,7 @@ def cluster_signals(
     is every loaded incident. Changes come from the change-world generator.
     """
     changes, ci_index = change_world()
+    rows = select_decision_rows(rows)
     prepared: list[tuple[dict[str, Any], dict[str, Any]]] = []
     latest = ""
     for row in rows:

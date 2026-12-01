@@ -29,6 +29,7 @@ from e2e.contracts import FixCatalogEntry, intake_request_from_catalog, to_intak
 from e2e.errors import WorldError
 from e2e.instance import http_failure, open_client
 from e2e.paths import repo_root
+from e2e.scenario_records import require_thread_id
 from e2e.settings import Settings
 
 GRAPH_RUN = "e2e-case"
@@ -428,6 +429,7 @@ def _approve(
     until_state: str,
     user_name: str,
 ) -> None:
+    _require_our_change(agent, change_id)
     user_id = _authority_id(authority, user_name)
     deadline = time.time() + 180
     approver_id = ""
@@ -463,6 +465,7 @@ def _approve(
             confirmed = _change_state(agent, change_id)
             print(f"case approval confirmed={confirmed}")
             if confirmed == until_state:
+                assert_authority_only(authority, change_id, user_name)
                 return
         elif _requested_for_user(authority, change_id, user_id):
             try:
@@ -485,7 +488,65 @@ def _approve(
                     raise http_failure("approval", exc) from None
                 print("case approved one")
         time.sleep(2)
+    assert_authority_only(authority, change_id, user_name)
     raise WorldError(f"change did not reach state {until_state}")
+
+
+def _require_our_change(agent: Any, change_id: str) -> None:
+    """The authority approves only a change whose correlation is our thread id."""
+    try:
+        record = agent.get_record("change_request", change_id, fields=["correlation_id"])
+    except ServiceNowError as exc:
+        raise http_failure("change correlation", exc) from None
+    require_thread_id(str(record.get("correlation_id") or ""))
+
+
+def assert_authority_only(client: Any, change_id: str, authority_user: str) -> None:
+    """Fail, naming the user, when someone else approved or rejected this change."""
+    _require_our_change(client, change_id)
+    try:
+        rows = client.get_table(
+            "sysapproval_approver",
+            query=f"sysapproval={change_id}^stateINapproved,rejected",
+            fields=["state", "approver", "sys_updated_by"],
+            limit=40,
+        )
+    except ServiceNowError as exc:
+        raise http_failure("approval rows", exc) from None
+    if len(rows) >= 40:
+        raise WorldError("approval rows exceeded the check")
+    names = _user_names(client, [_reference(row.get("approver")) for row in rows])
+    for row in rows:
+        approver_id = _reference(row.get("approver"))
+        name = names.get(approver_id) or str(row.get("sys_updated_by") or "")
+        if name != authority_user:
+            raise WorldError(f"approval decided by {name or 'unknown'}")
+
+
+def _reference(value: object) -> str:
+    if isinstance(value, dict):
+        return str(value.get("value") or "")
+    return str(value or "")
+
+
+def _user_names(client: Any, user_ids: list[str]) -> dict[str, str]:
+    usable = sorted({item for item in user_ids if len(item) == 32})
+    if not usable:
+        return {}
+    try:
+        rows = client.get_table(
+            "sys_user",
+            query="sys_idIN" + ",".join(usable),
+            fields=["sys_id", "user_name"],
+            limit=len(usable),
+        )
+    except ServiceNowError as exc:
+        raise http_failure("approval user", exc) from None
+    return {
+        str(row.get("sys_id") or ""): str(row.get("user_name") or "")
+        for row in rows
+        if row.get("sys_id")
+    }
 
 
 def _change_state(agent: Any, change_id: str) -> str:
