@@ -132,6 +132,7 @@ def _delete(change: Path, settings: Any, threads: list[str]) -> None:
     from cm_agents.data.teardown import _delete_change_children, _delete_one
     from cm_agents.servicenow.changes import find_by_correlation
 
+    from e2e.change_audit import assert_no_change_field_writes, practice_writers
     from e2e.errors import WorldError
     from e2e.instance import open_client
 
@@ -141,22 +142,35 @@ def _delete(change: Path, settings: Any, threads: list[str]) -> None:
     for thread_id in threads:
         if THREAD.fullmatch(thread_id) is None:
             raise WorldError("refusing to delete a thread that is not this S01 run")
-    with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
-        for thread_id in threads:
-            record = find_by_correlation(admin, thread_id)
-            if record is not None:
-                change_id = str(record.get("sys_id") or "")
-                _delete_change_children(admin, change_id)
-                _delete_one(admin, "change_request", change_id)
-            rows = admin.get_table(
-                "incident",
-                query=f"correlation_id={thread_id}",
-                fields=["sys_id"],
-                limit=10,
-            )
-            for row in rows:
-                _delete_one(admin, "incident", str(row.get("sys_id") or ""))
+    audit_error: Exception | None = None
+    checked = 0
+    with open_client(settings, settings.sn_agent_user, settings.sn_agent_password) as reader:
+        writers = practice_writers(settings)
+        with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
+            for thread_id in threads:
+                record = find_by_correlation(admin, thread_id)
+                if record is not None:
+                    change_id = str(record.get("sys_id") or "")
+                    if len(change_id) == 32:
+                        try:
+                            assert_no_change_field_writes(reader, change_id, writers)
+                            checked += 1
+                        except Exception as exc:
+                            audit_error = exc
+                    _delete_change_children(admin, change_id)
+                    _delete_one(admin, "change_request", change_id)
+                rows = admin.get_table(
+                    "incident",
+                    query=f"correlation_id={thread_id}",
+                    fields=["sys_id"],
+                    limit=10,
+                )
+                for row in rows:
+                    _delete_one(admin, "incident", str(row.get("sys_id") or ""))
     print(f"s01 delete requested={len(threads)}")
+    if audit_error is not None:
+        raise audit_error
+    print(f"s01 audit changes={checked} fields=none")
 
 
 if __name__ == "__main__":

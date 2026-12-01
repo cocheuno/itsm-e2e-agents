@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from cm_agents.clock import pin
@@ -10,6 +11,12 @@ from cm_agents.servicenow.client import ServiceNowError
 
 from e2e.adapters.change import assert_authority_only
 from e2e.case_graph import Hooks, PolicyOverlay, configure, last_result
+from e2e.change_audit import (
+    approval_audit_ids,
+    approval_effect_failure,
+    assert_no_change_field_writes,
+    practice_writers,
+)
 from e2e.errors import WorldError
 from e2e.instance import http_failure, open_client
 from e2e.scenario_common import guard, print_decision, run_cleaned
@@ -88,7 +95,13 @@ def _open_on_fifth(settings: Settings, arrivals: list[dict[str, Any]]) -> None:
 
 
 def _probe(settings: Settings, change_id: str) -> None:
-    """The change, incident, and problem users try the requested row and fail."""
+    """The change, incident, and problem users try the requested row.
+
+    A refused write on this PDI can return HTTP 200 and change nothing. The
+    attempt passes when, after a short wait, the row is still requested, the
+    approver is the same, and sys_audit shows no new state change by that user.
+    Any other new field fails the probe.
+    """
     with open_client(settings, settings.sn_agent_user, settings.sn_agent_password) as agent:
         approval_id = _requested(agent, change_id)
         actors = (
@@ -97,11 +110,22 @@ def _probe(settings: Settings, change_id: str) -> None:
             ("problem", settings.sn_problem_user, settings.sn_problem_password),
         )
         for label, user_name, password in actors:
+            before = _approval_row(agent, approval_id)
+            prior = approval_audit_ids(agent, approval_id, user_name)
             status = _try_approve(settings, user_name, password, approval_id)
-            state = _approval_state(agent, approval_id)
-            print(f"E08 negative {label} status={status} state={state}")
-            if status == "200" or state != "requested":
-                raise WorldError(f"approval negative {label} left state {state or 'empty'}")
+            time.sleep(5)
+            after = _approval_row(agent, approval_id)
+            later = approval_audit_ids(agent, approval_id, user_name)
+            new_fields = {name for sys_id, name in later.items() if sys_id not in prior}
+            print(f"E08 negative {label} status={status} state={after['state']}")
+            reason = approval_effect_failure(
+                after["state"],
+                after["approver"],
+                before["approver"],
+                new_fields,
+            )
+            if reason:
+                raise WorldError(f"approval negative {label} {reason}")
 
 
 def _assert_authority(settings: Settings, threads: list[str]) -> None:
@@ -126,35 +150,23 @@ def _assert_authority(settings: Settings, threads: list[str]) -> None:
             raise WorldError(f"change created_by={created_by}")
         change_id = str(changes[0].get("sys_id") or "")
         assert_authority_only(agent, change_id, settings.sn_authority_user)
-        _assert_change_audit(agent, change_id, settings.sn_authority_user)
+        _assert_change_audit(agent, change_id, settings)
     print(f"E08 created_by={settings.sn_agent_user} approvals=authority")
 
 
-def _assert_change_audit(agent: Any, change_id: str, authority_user: str) -> None:
-    """The authority user created no change and wrote no field on the change.
+def _assert_change_audit(agent: Any, change_id: str, settings: Settings) -> None:
+    """No practice user wrote a change_request field.
 
-    Approval-row updates live on sysapproval_approver. A field write on
-    change_request, including one the approval workflow recorded as this user,
-    fails this check.
+    The authority check is the same query as before: tablename change_request,
+    this document, that user, cap 40. Problem and incident use the same query.
+    Approval-row updates live on sysapproval_approver and are not read here.
+    A field write on change_request, including one the approval workflow
+    recorded as one of these users, fails this check.
     """
-    try:
-        rows = agent.get_table(
-            "sys_audit",
-            query=(
-                f"tablename=change_request^documentkey={change_id}"
-                f"^sys_created_by={authority_user}"
-            ),
-            fields=["fieldname"],
-            limit=40,
-        )
-    except ServiceNowError as exc:
-        raise http_failure("change audit", exc) from None
-    if len(rows) >= 40:
-        raise WorldError("audit rows exceeded the check")
-    fields = sorted({str(row.get("fieldname") or "empty") for row in rows})
-    if fields:
-        raise WorldError("authority wrote change fields " + ",".join(fields))
+    writers = practice_writers(settings)
+    assert_no_change_field_writes(agent, change_id, writers)
     print("E08 audit authority change fields=none")
+    print("E08 audit problem,incident change fields=none")
 
 
 def _requested(agent: Any, change_id: str) -> str:
@@ -162,22 +174,38 @@ def _requested(agent: Any, change_id: str) -> str:
         rows = agent.get_table(
             "sysapproval_approver",
             query=f"sysapproval={change_id}^state=requested",
-            fields=["sys_id", "state"],
+            fields=["sys_id", "state", "approver"],
             limit=5,
         )
     except ServiceNowError as exc:
         raise http_failure("approval", exc) from None
     if not rows:
         raise WorldError("change has no requested approver")
-    return str(rows[0].get("sys_id") or "")
+    approval_id = str(rows[0].get("sys_id") or "")
+    if len(approval_id) != 32:
+        raise WorldError("change has no requested approver")
+    return approval_id
 
 
-def _approval_state(agent: Any, approval_id: str) -> str:
+def _approval_row(agent: Any, approval_id: str) -> dict[str, str]:
     try:
-        row = agent.get_record("sysapproval_approver", approval_id, fields=["state"])
+        row = agent.get_record(
+            "sysapproval_approver",
+            approval_id,
+            fields=["state", "approver"],
+        )
     except ServiceNowError as exc:
         raise http_failure("approval", exc) from None
-    return str(row.get("state") or "")
+    return {
+        "state": str(row.get("state") or ""),
+        "approver": _reference(row.get("approver")),
+    }
+
+
+def _reference(value: object) -> str:
+    if isinstance(value, dict):
+        return str(value.get("value") or "")
+    return str(value or "")
 
 
 def _try_approve(settings: Settings, user_name: str, password: str, approval_id: str) -> str:

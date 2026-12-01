@@ -14,6 +14,7 @@ from cm_agents.data.import_time import parse_utc
 from cm_agents.servicenow.client import ServiceNowError
 
 from e2e.case_graph import Hooks, PolicyOverlay, clear_hooks, configure, last_result
+from e2e.change_audit import audit_scenario_changes
 from e2e.counts import ARTICLES, CHANGES, INCIDENTS, PROBLEMS, format_counts, snapshot
 from e2e.data.backtest import run_backtest
 from e2e.data.fixtures import build_incidents
@@ -258,18 +259,44 @@ def _cleanup(
     keep: dict[str, set[str]],
     correlations: list[str],
 ) -> None:
-    with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
-        if threads:
-            delete_scenario_threads(admin, list(threads))
-        delete_exact_changes(admin, CHANGES, keep[f"change_request:{CHANGES}"])
-        for table, query in (
-            ("incident", INCIDENTS),
-            ("kb_knowledge", ARTICLES),
-            ("kb_template_known_error_article", ARTICLES),
-            ("problem", PROBLEMS),
-        ):
-            delete_unkept(admin, table, query, keep[f"{table}:{query}"])
-    delete_staging(settings, correlations)
+    """Audit this run's changes, then delete them.
+
+    An audit failure still deletes. The audit error is the one that propagates.
+    """
+    audit_error: Exception | None = None
+    delete_error: Exception | None = None
+    try:
+        audit_scenario_changes(
+            settings,
+            list(threads),
+            set(keep.get(f"change_request:{CHANGES}", ())),
+        )
+    except Exception as exc:
+        audit_error = exc
+    try:
+        with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
+            if threads:
+                delete_scenario_threads(admin, list(threads))
+            delete_exact_changes(admin, CHANGES, keep[f"change_request:{CHANGES}"])
+            for table, query in (
+                ("incident", INCIDENTS),
+                ("kb_knowledge", ARTICLES),
+                ("kb_template_known_error_article", ARTICLES),
+                ("problem", PROBLEMS),
+            ):
+                delete_unkept(admin, table, query, keep[f"{table}:{query}"])
+        delete_staging(settings, correlations)
+    except Exception as exc:
+        delete_error = exc
+    if audit_error is not None:
+        if delete_error is not None:
+            if isinstance(delete_error, WorldError):
+                print(f"scenario cleanup failed {delete_error}")
+            else:
+                print(f"scenario cleanup failed {type(delete_error).__name__}")
+        raise audit_error
+    if delete_error is not None:
+        raise delete_error
 
 
 def _checkout_problems(settings: Settings) -> tuple[int, int]:

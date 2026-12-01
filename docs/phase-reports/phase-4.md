@@ -1,53 +1,78 @@
 # Phase 4
 
-The gate stopped on the first E08 run. E02, E04, and E06 each passed twice. E09, E11, and S01 did not run. Nothing was pushed.
+The continuation stopped on the first E08 audit. E02, E04, and E06 had already passed twice and were not run again. E09, E11, S01, the sibling suites, and the extra E02 did not run. Nothing was pushed.
 
-## Who reads changes
+## Roles
 
-Signal (c) is read by the problem user. Before any new grant, that user read 49 closed `SYN-CHG-` changes on `syn-store-checkout`, five of them with `closed_at` set. `problem_coordinator` already contains `sn_change_read`. The seed also grants that role directly (`inherited=false`). A lookup that matches the contained inherited row skips the insert.
+No role was modified, and the problem-state endpoint still requires `problem_coordinator`.
 
-The incident user can count `SYN-CHG-` changes (1500, and 1455 in state 3, the same state-3 count as admin). A Table API read of `change_request` returns HTTP 200 and an empty list. No role was granted to the incident user.
+`sn_problem_write` directly contains `email_composer`, `sn_nb_action.next_best_action_user`, `sn_problem_read`, and `template_editor`. It does not contain `sn_change_write` or `itil`. On a throwaway user, without `problem_coordinator`, that role plus direct `sn_change_read` did the problem writes, the incident parent, the CMDB reads, and the closed-change read. It did not create a known-error article. Adding `knowledge` did not. Adding `problem_task_analyst` did not. The Known Error can-contribute criteria is `Users with 'itil' role`, and `itil` contains `sn_change_write`. Creating a known-error article is the operation that forces `itil`.
 
-The problem user can still create and edit a change. Table API create, Change REST create, and edits of `implementation_plan`, `backout_plan`, `test_plan`, `risk`, `start_date`, and `end_date` each returned HTTP 200. `problem_coordinator` contains `sn_change_write` and `itil`. That role was not removed, and its contained roles were not edited. The probe rows were deleted. Residue was 0.
+The problem user still holds `problem_coordinator` and direct `sn_change_read`, and can still write a change. Those change-write calls were not run again.
 
-## The service of a CI
+`syn.svc.incident_agent` is active. Direct roles are `problem_task_analyst` and `sn_incident_write`. Inherited roles include `sn_incident_read` and `cmdb_read`. Not held: `itil`, `sn_change_read`, `sn_change_write`, `sn_problem_write`, `problem_coordinator`. Effect probes, marker `E2E-PROBE-practice`, residue 0: problem edit HTTP 403, problem create HTTP 403, change edit HTTP 404, Table API change create HTTP 403, Change REST create HTTP 400. None of those stuck. The incident user cannot write a problem or a change.
 
-The service is not taken from the change read. The walk is parents in `cmdb_rel_ci`, depth 3. `syn-store-checkout` has 12 children and 0 parents. The four service CIs have no relationships, so the walk reaches no `cmdb_ci_service`. The service is then the catalog service of the CI. For checkout that is `SYN Online Store`. The case line on both E02 runs was `class=cmdb_ci_appl service=SYN Online Store`.
+`syn.svc.change_agents` is active. Direct roles are `audit_viewer`, `sn_change_write`, and `sn_incident_write`. Inherited roles include `sn_change_read` and `sn_incident_read`. Not held: `itil`, `sn_problem_write`, `problem_coordinator`. Problem edit HTTP 404 and problem create HTTP 403, neither stuck. Change edit, Table API create, and Change REST create all stuck, which is this user's practice. An approval row stayed `requested` after HTTP 403, with the approver unchanged and no new audited field. The change user cannot write a problem or an approval row.
 
-Triage still uses the incident user and does not read changes. The known-error match stays with the incident user. The month-end freeze names the catalog service `SYN Payments`.
+## Approval negatives
 
-## Authority
+A refused write on this PDI can return HTTP 200 and change nothing. E08 waits five seconds, then passes when the approval row is still `requested`, the approver is unchanged, and `sys_audit` shows no new state change by that user. `sys_mod_count` and `sys_updated_on` alone are not a change.
 
-Assess on a normal change asks the change's assignment group. Authorize, and the emergency path, ask CAB Approval. A standard change generates no approval row. SYN Payments DevOps owns no fix-catalog change. No Phase 4 scenario raises a Payments change or an HR change. Phase 5's HR changes are E12, assigned to SYN Platform Ops, and the authority user is already in that group. No scenario needs SYN Payments DevOps.
+The first continuation E08 printed:
 
-Direct roles are `sn_change_read`, `sn_incident_read`, `sn_problem_read`, and `audit_viewer`. `audit_viewer` contains no other role. It is the read ACL on `sys_journal_field`. Without it, a change work-note query returned HTTP 200 and zero rows, the risk note and the simulated clock were invisible, and E02 held `criterion_unreadable`. After the direct grant the same query returned a row. Change creates and edits stayed refused: Table API create HTTP 403, Change REST create HTTP 400 with no row left, and field edits HTTP 403. `sn_hr_sp.esc_admin` was not granted.
+- change user HTTP 403, state `requested`
+- incident user HTTP 404, state `requested`
+- problem user HTTP 200, state `requested`
 
-## Autonomy
+The probe did not raise. The 200 with no effect is a pass.
 
-The next E02 approved Assess, then rejected Authorize with `autonomy_limits`. The open-per-CI count included the change just approved at Assess. The limit is for a later change on the same CI. The change being decided is left out of that count and out of the seven-day count.
+## Audit
+
+E08 still fails if the authority user wrote any `change_request` field. The same check now covers the problem user and the incident user, on every change this run created, and it runs before the delete. Approval rows on `sysapproval_approver` are not that check. The cap is 40.
+
+The change closed successful. Problem `PRB0040100`, article `KB0010040`, problem state 107. Signals were `a=log_rotation_stopped b=log_rotation_stopped c=log_rotation_stopped d=False`, and the case line was `class=cmdb_ci_appl service=SYN Online Store`. The audit then raised `authority wrote change fields approval_history`. That field is on the change. Cleanup still deleted the run and returned to incidents=101, problems=1, articles=1, changes=0. The assertion was not weakened and the run was not repeated.
+
+## Other project's users
+
+Before they were set inactive, all four were `active=true` and `locked_out=false`.
+
+| User | Direct roles | Groups |
+|---|---|---|
+| `syn.svc.e2e_incident` | `itil` | Conditional Script Writer |
+| `syn.svc.e2e_problem` | `itil`, `problem_coordinator` | Conditional Script Writer |
+| `syn.svc.e2e_change` | `audit_viewer`, `sn_change_write`, `sn_incident_write` | Conditional Script Writer |
+| `syn.svc.e2e_approver` | `approver_user` | CAB Approval, Change Management, Conditional Script Writer, SYN Fulfillment DevOps, SYN Payments DevOps, SYN Platform Ops |
+
+`syn.svc.e2e_approver` also inherited `change_manager` and `sn_change_write`. Only `active` was set to false. The platform set `locked_out` true and removed Conditional Script Writer. `locked_out` was set back to false. A re-add of that group returned HTTP 201 with an empty body and did not stay. Business rule `Contextual Writer Group Management` removes inactive users from that group. Direct roles were not changed. The approver's other five groups stayed.
+
+Confirmed: all four are `active=false` and `locked_out=false`, with the direct roles above. The incident, problem, and change users have no groups. The approver remains in CAB Approval, Change Management, SYN Fulfillment DevOps, SYN Payments DevOps, and SYN Platform Ops.
+
+## Earlier passes
+
+Those runs are the previous gate, not this continuation. E02, E04, and E06 each passed twice. Seeded counts were incidents=101, problems=1, articles=1, changes=0 before and after each. E02 signals matched the backtest. E04 was the standard template with zero approval rows. E06 held the decoy `rca_unconfirmed` and published the cache known error without a change.
+
+## Pins and seed
+
+`config/pins.json` now names `itscm-451z-agent` at `a0a0ad345b5f988be0f8300ece5af1f5891ed074`, the `e2e-incident` commit this build imports. A pin that differs from the checkout fails `e2e doctor`. An ancestor of HEAD is not a match. The other two pins were already the checkouts. Doctor printed `pins: match`.
+
+The reseed printed `outside incident updates=0`, `seed: incidents=101 problems=1 articles=1 changes=0`, `change seed incidents: match=164 of 164 new=6`, and `doctor: ok`. There was no `shared instance warn:` line. `problem.ke_associated` had none since `2026-11-30 17:00:04`.
 
 ## Gate
 
-`pytest tests/live/test_phase4.py -m live -s` exited 1 in 870.6s. Doctor was ok on every check the runner printed. There was no `shared instance warn:` line. The authority probe printed `authority roles=sn_change_read,sn_incident_read,sn_problem_read,audit_viewer`. Seeded counts before each scenario were incidents=101, problems=1, articles=1, changes=0. Outside incident updates were 0. Each finished scenario returned to those counts.
+Doctor before the continuation was ok, with the same match line and no shared-instance warning. The authority probe printed `authority roles=sn_change_read,sn_incident_read,sn_problem_read,audit_viewer`. Authority writes stayed refused.
 
-E02, both runs. Fifth arrival opened `key=E2E-PRB-42866cd126560fab`, confidence High, peak 5. Signals were `a=log_rotation_stopped b=log_rotation_stopped c=log_rotation_stopped d=False`, matching the backtest. The signal check was not changed. The change closed successful, type normal, created by the change user. Both of the authority user's approval rows were approved. Every other approval row was `not_required`. Problem state 107, known error true, recurrence 0. The problem-user work-note read printed `E02 note: none`. The scenario does not fail on that line. Problems were PRB0040082 and PRB0040083. Articles were KB0010029 and KB0010030.
-
-E04, both runs. `class=cmdb_ci_linux_server service=SYN Online Store`. Signals were `a=worker_not_restarted b=worker_not_restarted c=- d=True`. Standard template `SYN Standard restart application service`, zero approval rows, window inside maintenance, state 3 close successful, problem state 107. Problems were PRB0040084 and PRB0040085. Articles were KB0010031 and KB0010032.
-
-E06, both runs. The four-ticket burst opened nothing. The decoy held `rca_unconfirmed` with the problem still at 101 and known error false. The cache case published a known error, left the problem at 103, and raised no change. Articles were KB0010033 and KB0010034.
-
-E08, first run. Before the decision, the change user got HTTP 403 and the incident user got HTTP 404. The problem user got HTTP 200. The approval row stayed `requested` after all three. The probe requires the call to fail, so it raised `approval negative problem left state requested`. Cleanup printed `E08 after incidents=101 problems=1 articles=1 changes=0`. The second E08 run did not start. E09, E11, and S01 did not run. The `sys_audit` check did not run.
+E08 ran once. The order for the unrun scenarios was two of E08, two of E09, two of E11, then S01, the three sibling offline suites, then E02 once. It stopped on the audit above. E09, E11, S01, the sibling suites, and the extra E02 did not start.
 
 ## Tests
 
-This repository, after the cap change:
+This repository, after the audit and pin changes:
 
 ```
-pytest -q
-83 passed in 80.02s
-
 ruff check e2e tests
 All checks passed!
+
+pytest -q
+89 passed in 77.20s
 ```
 
-The three sibling offline suites were not re-run. The change repository, `pm-agent-e2e`, and `itscm-451z-agent` were not edited. `config/pins.json` was not edited. `itscm-451z-agent` remains on `e2e-incident` at `a0a0ad3` while the pin still names `c5cc185`.
+The three sibling offline suites were not run. `ChangeManagementAgent`, `pm-agent-e2e`, and `itscm-451z-agent` were not edited.

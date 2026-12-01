@@ -1397,3 +1397,77 @@ The first E02 after the read move matched the backtest: signals a, b, and c were
 Three active read ACLs exist on `sys_journal_field`. One names `audit_viewer` and has no script. One has no role and no script. One has no role and a script that returns `gs.hasRole('sn_hr_sp.esc_admin')`. `audit_viewer` contains no other role. `sn_hr_sp.esc_admin` was not granted. The seed grants `audit_viewer` directly. After that grant the same journal query returned a row. Create and edit of a change stayed refused: Table API create HTTP 403, Change REST create HTTP 400 with no row left, and edits of the plan fields, risk, and the dates HTTP 403. Incident edit, incident resolve, problem create, and problem edit stayed HTTP 403. `itil`, `admin`, and `sn_change_write` were not granted.
 
 With that role, Assess approved and the change moved to Authorize. Authorize then rejected `autonomy_limits`. The open-per-CI count included the change just approved at Assess. The limit is for a later change on the same CI. The change being decided is left out of that count and out of the seven-day count.
+
+## Phase 4 approval negatives by effect
+
+A refused write on this PDI can return HTTP 200 and change nothing. The E08 probe no longer treats HTTP 200 as a failure. For each of the change user, the incident user, and the problem user, the attempt passes when, after the call and a five-second wait, the approval row is still `requested`, its approver is unchanged, and `sys_audit` shows no new state change on that row by that user. `sys_mod_count` and `sys_updated_on` alone are not a change. Any other new field, a new state, or a new approver fails it.
+
+The stopped E08 run recorded the three responses. The row stayed `requested` after each one:
+
+| User | HTTP | Effect |
+|---|---|---|
+| change | 403 | none |
+| incident | 404 | none |
+| problem | 200 | none |
+
+The 200 is a pass. The change and incident responses are refusals. The continuation E08 confirmed the same three responses after the wait: change HTTP 403, incident HTTP 404, problem HTTP 200, each with the row still `requested`. The probe did not raise, so the approver was unchanged and `sys_audit` showed no new state change by any of the three users.
+
+The same run then read `sys_audit` on `change_request` as the change user. The authority user had written `approval_history`. That field is on the change, not on `sysapproval_approver`. The audit assertion failed. The authority user is checked first, so the failure names only that user.
+
+## Phase 4 problem role set
+
+`sn_problem_write` directly contains `email_composer`, `sn_nb_action.next_best_action_user`, `sn_problem_read`, and `template_editor`. It does not contain `sn_change_write` or `itil`.
+
+Those roles were tried one at a time on a throwaway user, without `problem_coordinator`. `sn_problem_write` covered creating and editing a problem, setting `known_error` and the workaround, setting `rfc`, writing a problem work note, setting `parent` on an open incident, and reading the CI and its relationships. Closed changes came back HTTP 200 and empty. Adding direct `sn_change_read` made a closed change readable, with `closed_at` set, and did not grant a change write. Change create stayed HTTP 403 and did not stick. Change edit stayed refused. Article create stayed HTTP 403. Adding `knowledge` did not change that. Adding `problem_task_analyst` did not change that.
+
+The Known Error knowledge base has one can-contribute user criteria, `Users with 'itil' role`. The `kb_knowledge` create ACLs are scripted: `KBKnowledge.canCreate()` and `KBScopedKnowledgeSNC.canCreateArticle`. `itil` contains `sn_change_write`.
+
+No set without a change-write role can do this build's problem work. The operation that forces the role is creating a known-error article, and the role is `itil`. No role was modified. The endpoint still requires `problem_coordinator`. The problem user still holds `problem_coordinator` and direct `sn_change_read`, and can still write a change. The change-write negatives were not run again as if a smaller set had been installed.
+
+## Phase 4 incident and change practice
+
+Read on 2026-12-01 after the role decision. No role was granted or removed.
+
+`syn.svc.incident_agent` is active and not locked out. Direct roles are `problem_task_analyst` and `sn_incident_write`. Inherited roles are `agent_workspace_user`, `app_service_user`, `canvas_user`, `cmdb_ms_user`, `cmdb_query_builder`, `cmdb_query_builder_read`, `cmdb_read`, `data_manager_user`, `dependency_views`, `email_client_template_read`, `email_composer`, `interaction_agent`, `sn_cmdb_user`, `sn_gd_guidance.guidance_user`, `sn_incident_read`, `sn_itsm_contact_query`, `sn_nb_action.next_best_action_user`, `sn_sow.it_agent_dashboard_user`, `sn_sow.sow_home`, `sn_sow.sow_list`, `sn_sow.sow_user`, `sn_uib_collab.user`, `snc_required_script_writer_permission`, `template_editor`, `template_read_global`, `view_changer`, and `workspace_user`. Not held: `itil`, `sn_change_read`, `sn_change_write`, `sn_problem_write`, `problem_coordinator`.
+
+Effect probes used marker `E2E-PROBE-practice`. Residue on incident, problem, and change_request was 0.
+
+| Attempt | HTTP | Stuck |
+|---|---|---|
+| Edit a problem short description | 403 | no |
+| Create a problem | 403 | no |
+| Edit a change `implementation_plan` | 404 | no |
+| Create a change through the Table API | 403 | no |
+| Create a change through `/api/sn_chg_rest/change/normal` | 400 | no |
+
+The incident user cannot write a problem or a change.
+
+`syn.svc.change_agents` is active and not locked out. Direct roles are `audit_viewer`, `sn_change_write`, and `sn_incident_write`. Inherited roles are `agent_workspace_user`, `app_service_user`, `canvas_user`, `cmdb_ms_user`, `cmdb_query_builder`, `cmdb_query_builder_read`, `cmdb_read`, `data_manager_user`, `dependency_views`, `email_client_template_read`, `email_composer`, `interaction_agent`, `sn_change_read`, `sn_cmdb_user`, `sn_gd_guidance.guidance_user`, `sn_incident_read`, `sn_itsm_contact_query`, `sn_nb_action.next_best_action_user`, `sn_sow.it_agent_dashboard_user`, `sn_sow.sow_home`, `sn_sow.sow_list`, `sn_sow.sow_user`, `sn_sttrm_condition_read`, `sn_uib_collab.user`, `snc_required_script_writer_permission`, `template_editor`, `template_read_global`, `view_changer`, and `workspace_user`. Not held: `itil`, `sn_problem_write`, `problem_coordinator`.
+
+| Attempt | HTTP | Stuck |
+|---|---|---|
+| Edit a problem short description | 404 | no |
+| Create a problem | 403 | no |
+| Edit a change `implementation_plan` | 200 | yes |
+| Create a change through the Table API | 200 | yes |
+| Create a change through `/api/sn_chg_rest/change/normal` | 200 | yes |
+| Set an approval row to `approved` | 403 | no |
+
+The approval row stayed `requested`, the approver was unchanged, and there was no new audited field. The change writes are this user's practice. The change user cannot write a problem or an approval row.
+
+## Other project's users set inactive
+
+Before the change, on 2026-12-01, all four were `active=true` and `locked_out=false`.
+
+| User | Direct roles | Groups |
+|---|---|---|
+| `syn.svc.e2e_incident` | `itil` | Conditional Script Writer |
+| `syn.svc.e2e_problem` | `itil`, `problem_coordinator` | Conditional Script Writer |
+| `syn.svc.e2e_change` | `audit_viewer`, `sn_change_write`, `sn_incident_write` | Conditional Script Writer |
+| `syn.svc.e2e_approver` | `approver_user` | CAB Approval, Change Management, Conditional Script Writer, SYN Fulfillment DevOps, SYN Payments DevOps, SYN Platform Ops |
+
+`syn.svc.e2e_approver` also inherited `change_manager` and `sn_change_write`. The incident and problem users inherited `itil`'s closure, including `sn_change_write`. The change user inherited `sn_change_read`. Not a member of SYN Store DevOps: the approver.
+
+Only `active` was set to false. The platform then set `locked_out` true and removed Conditional Script Writer. `locked_out` was set back to false. A re-add of that group returned HTTP 201 with an empty body, and the membership count stayed 0. Business rule `Contextual Writer Group Management` on `sys_user_grmember` calls `SNC.ScriptingGovernanceUtils.updateScriptWriterGroupMembershipForUser` and removes inactive users from that group. Direct roles were not changed. The approver's other five groups stayed.
+
+Confirmed after that restore: all four are `active=false` and `locked_out=false`. Direct roles match the table above. Groups are none for the incident, problem, and change users. The approver is still in CAB Approval, Change Management, SYN Fulfillment DevOps, SYN Payments DevOps, and SYN Platform Ops.
