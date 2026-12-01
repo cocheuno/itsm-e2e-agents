@@ -1,7 +1,8 @@
 """Change graph adapter. The change repository is not edited.
 
-Approvals in this phase are a helper: the authority user approves only the
-row requested for that user. An empty resume dict does not resume this graph.
+The authority re-reads ServiceNow and writes the approval comment. An empty
+resume dict does not resume this graph. A hold writes the reason on the
+problem and does not approve the row.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import os
 import re
 import sqlite3
 import time
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,12 @@ from cm_agents.settings import load_settings as load_graph_settings
 
 from e2e.adapters.incident import ref
 from e2e.adapters.problem import note, read_problem, set_rfc
+from e2e.authority.change import apply
+from e2e.authority.change import evaluate as decide_change
+from e2e.authority.go_no_go import evaluate as decide_go
+from e2e.authority.policy import limit
+from e2e.authority.reasons import RESCHEDULE_LIMIT, hold_line
+from e2e.authority.rfc import completion_patch, gaps_from_journal
 from e2e.contracts import FixCatalogEntry, intake_request_from_catalog, to_intake_dict
 from e2e.errors import WorldError
 from e2e.instance import http_failure, open_client
@@ -126,8 +134,10 @@ def run_change(
     proposed_end: str,
     requested_at: str,
     clock: str,
+    unreadable: str = "",
+    before_decision: Callable[[Any, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Run one normal change to Closed. High-risk and emergency changes are held."""
+    """Run one change. Standard is pre-authorized. The authority decides a normal change."""
     threads.append(thread_id)
     os.environ["CM_AGENTS_RUN"] = GRAPH_RUN
     bind_change_repo()
@@ -155,13 +165,24 @@ def run_change(
         settings, settings.sn_authority_user, settings.sn_authority_password
     ) as authority:
         existing = _find_change(agent, thread_id)
+        status: dict[str, str] | None = None
         if existing is None:
             forget_thread_memory(bind_change_repo(), thread_id)
             print("case graph memory cleared")
-            started = _graph_call(start_change, graph_settings, request, thread_id)
+            status = _graph_call(start_change, graph_settings, request, thread_id)
             _repin(clock)
-            if started["interrupt"] != "authorization" or started["step"] != "assess":
-                raise WorldError(f"change stopped at {started['interrupt']} {started['step']}")
+            status = _clear_gaps(
+                status,
+                graph_settings,
+                agent,
+                writer,
+                thread_id,
+                problem_id,
+                problem_number,
+                ci_name,
+                catalog,
+                clock,
+            )
             existing = _find_change(agent, thread_id)
         if existing is None:
             raise WorldError("change was not created")
@@ -169,58 +190,37 @@ def run_change(
             "case window "
             f"{existing.get('start_date') or 'empty'} {existing.get('end_date') or 'empty'}"
         )
-        from e2e.case_graph import hold_for_change
-
-        hold = hold_for_change(str(existing.get("type") or ""), str(existing.get("risk") or ""))
-        if hold:
-            note(writer, problem_id, f"Hold {hold}.")
-            raise WorldError(f"change held {hold}")
-        _assert_plans(existing, catalog)
         change_id = str(existing["sys_id"])
+        kind = str(existing.get("type") or "").strip().lower()
         set_rfc(writer, problem_id, change_id)
         number = str(existing.get("number") or "")
         note(writer, problem_id, f"Change {number}. Thread {thread_id}.")
+        if kind == "standard":
+            return _finish_standard(agent, writer, problem_id, thread_id, change_id, status)
         if str(existing.get("state") or "") == "3":
             return existing
-        _approve(authority, agent, change_id, "-3", settings.sn_authority_user)
-        resumed = _graph_call(resume_change, graph_settings, thread_id, AUTH_RESUME)
-        _repin(clock)
-        if resumed["interrupt"] != "authorization" or resumed["step"] != "authorize":
-            print(f"case live state={_change_state(agent, change_id)}")
-            raise WorldError(f"change stopped at {resumed['interrupt']} {resumed['step']}")
-        _approve(authority, agent, change_id, "-2", settings.sn_authority_user)
-        ready = _graph_call(resume_change, graph_settings, thread_id, AUTH_RESUME)
-        _repin(clock)
-        if ready["interrupt"] != "go_no_go":
-            print(f"case live state={_change_state(agent, change_id)}")
-            raise WorldError(f"change stopped at {ready['interrupt']} {ready['step']}")
-        current = _find_change(agent, thread_id)
-        if current is None:
-            raise WorldError("change disappeared before go")
-        go_now = _go_now(current)
-        closed = _graph_call(
-            resume_change,
+        if status is None:
+            status = {
+                "interrupt": "authorization",
+                "step": "assess",
+                "state": str(existing.get("state") or ""),
+                "change": number,
+            }
+        return _drive(
+            agent,
+            authority,
+            writer,
             graph_settings,
+            status,
             thread_id,
-            {
-                "decision": "go",
-                "by": "incident authority",
-                "reason": "the window is approved",
-                "simulated_now": go_now,
-            },
+            change_id,
+            problem_id,
+            catalog,
+            clock,
+            settings.sn_authority_user,
+            unreadable,
+            before_decision,
         )
-        _repin(clock)
-        if closed["interrupt"] != "none" or closed["state"] != "3":
-            raise WorldError(f"change stopped at {closed['interrupt']} state {closed['state']}")
-        final, state, close_code = _closed_change(agent, thread_id)
-        print(f"case readback state={state or 'empty'} close_code={close_code or 'empty'}")
-        if state != "3" or close_code != "successful":
-            raise WorldError("change did not close successful")
-        _assert_plans(final, catalog)
-        if ref(read_problem(writer, problem_id).get("rfc")) != change_id:
-            raise WorldError("problem rfc did not read back")
-        print("case plans=match rfc=set")
-        return final
 
 
 def graph_usage() -> dict[str, int]:
@@ -299,6 +299,195 @@ def _graph_call(fn: Any, *args: Any) -> dict[str, str]:
     return parsed
 
 
+def _clear_gaps(
+    status: dict[str, str],
+    graph_settings: Any,
+    agent: Any,
+    writer: Any,
+    thread_id: str,
+    problem_id: str,
+    problem_number: str,
+    ci_name: str,
+    catalog: FixCatalogEntry,
+    clock: str,
+) -> dict[str, str]:
+    """Fill requester_info from the problem and the catalog. Anything else holds."""
+    seen = 0
+    while status["interrupt"] == "requester_info":
+        seen += 1
+        if seen > 2:
+            _hold(writer, problem_id, "rfc_incomplete", "intake asked again")
+        current = _find_change(agent, thread_id)
+        if current is None:
+            _hold(writer, problem_id, "rfc_incomplete", "change was not created")
+        lines = _journal_lines(agent, str(current["sys_id"]))
+        gaps = gaps_from_journal(lines or [])
+        patch = None if lines is None else completion_patch(
+            gaps,
+            problem_number=problem_number,
+            ci_name=ci_name,
+            catalog=catalog,
+        )
+        if not patch:
+            _hold(writer, problem_id, "rfc_incomplete", "; ".join(gaps) or "intake gap")
+        status = _graph_call(resume_change, graph_settings, thread_id, patch)
+        _repin(clock)
+    return status
+
+
+def _finish_standard(
+    agent: Any,
+    writer: Any,
+    problem_id: str,
+    thread_id: str,
+    change_id: str,
+    status: dict[str, str] | None,
+) -> dict[str, Any]:
+    """A standard change is pre-authorized. Its template plans are not compared."""
+    if status is not None and status["interrupt"] not in {"", "none"}:
+        raise WorldError(f"standard change stopped at {status['interrupt']} {status['step']}")
+    final, state, close_code = _closed_change(agent, thread_id)
+    print(f"case readback state={state or 'empty'} close_code={close_code or 'empty'}")
+    if state != "3" or close_code != "successful":
+        raise WorldError("change did not close successful")
+    if ref(read_problem(writer, problem_id).get("rfc")) != change_id:
+        raise WorldError("problem rfc did not read back")
+    print("case plans=template rfc=set")
+    return final
+
+
+def _drive(
+    agent: Any,
+    authority: Any,
+    writer: Any,
+    graph_settings: Any,
+    status: dict[str, str],
+    thread_id: str,
+    change_id: str,
+    problem_id: str,
+    catalog: FixCatalogEntry,
+    clock: str,
+    authority_user: str,
+    unreadable: str,
+    before_decision: Callable[[Any, str], None] | None,
+) -> dict[str, Any]:
+    """Approve each requested step, then apply go/no-go. One counter bounds reschedules."""
+    probed = False
+    approvals = 0
+    tries = 0
+    cap = limit("reschedule_limit")
+    while status["interrupt"] in {"authorization", "go_no_go"}:
+        if status["interrupt"] == "authorization":
+            approvals += 1
+            if approvals > 2 * (cap + 1):
+                raise WorldError("change asked for more approvals than the reschedule limit")
+            until = _until_state(status["step"])
+            if before_decision is not None and not probed:
+                before_decision(agent, change_id)
+                probed = True
+            _decide(authority, writer, change_id, problem_id, authority_user, unreadable)
+            _wait_state(agent, authority, change_id, until, authority_user)
+            status = _graph_call(resume_change, graph_settings, thread_id, AUTH_RESUME)
+            _repin(clock)
+            continue
+        choice = decide_go(authority, change_id, authority_user=authority_user)
+        status = _graph_call(resume_change, graph_settings, thread_id, choice.resume())
+        _repin(clock)
+        if choice.go:
+            break
+        tries += 1
+        if tries > cap:
+            _hold(writer, problem_id, RESCHEDULE_LIMIT, choice.reason)
+        if status["interrupt"] not in {"authorization", "go_no_go"}:
+            code = choice.reason_code or RESCHEDULE_LIMIT
+            _hold(writer, problem_id, code, choice.reason)
+    if status["interrupt"] != "none":
+        raise WorldError(f"change stopped at {status['interrupt']} state {status['state']}")
+    final, state, close_code = _closed_change(agent, thread_id)
+    print(f"case readback state={state or 'empty'} close_code={close_code or 'empty'}")
+    if state != "3" or close_code != "successful":
+        raise WorldError("change did not close successful")
+    _assert_plans(final, catalog)
+    if ref(read_problem(writer, problem_id).get("rfc")) != change_id:
+        raise WorldError("problem rfc did not read back")
+    print("case plans=match rfc=set")
+    return final
+
+
+def _decide(
+    authority: Any,
+    writer: Any,
+    change_id: str,
+    problem_id: str,
+    authority_user: str,
+    unreadable: str,
+) -> None:
+    decision = decide_change(
+        authority,
+        change_id,
+        authority_user=authority_user,
+        unreadable=unreadable,
+    )
+    if decision.outcome == "hold":
+        _hold(writer, problem_id, decision.reason, decision.comment)
+    apply(authority, change_id, decision, authority_user)
+    if decision.outcome == "reject":
+        assert_authority_only(authority, change_id, authority_user)
+        raise WorldError(f"change rejected {decision.reason}")
+
+
+def _until_state(step: str) -> str:
+    if step == "assess":
+        return "-3"
+    if step == "authorize":
+        return "-2"
+    raise WorldError(f"change stopped at authorization {step or 'empty'}")
+
+
+def _hold(writer: Any, problem_id: str, code: str, evidence: str) -> None:
+    note(writer, problem_id, hold_line(code, ""))
+    detail = " ".join(evidence.split())
+    if detail:
+        note(writer, problem_id, detail)
+    raise WorldError(f"hold {code}")
+
+
+def _journal_lines(agent: Any, change_id: str) -> list[str] | None:
+    try:
+        rows = agent.get_table(
+            "sys_journal_field",
+            query=f"name=change_request^element=work_notes^element_id={change_id}",
+            fields=["value"],
+            limit=40,
+        )
+    except ServiceNowError:
+        return None
+    return [str(row.get("value") or "") for row in rows]
+
+
+def _wait_state(
+    agent: Any,
+    authority: Any,
+    change_id: str,
+    until_state: str,
+    user_name: str,
+) -> None:
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        state = _change_state(agent, change_id)
+        print(f"case approval state={state}")
+        if state == until_state:
+            time.sleep(3)
+            confirmed = _change_state(agent, change_id)
+            print(f"case approval confirmed={confirmed}")
+            if confirmed == until_state:
+                assert_authority_only(authority, change_id, user_name)
+                return
+        time.sleep(2)
+    assert_authority_only(authority, change_id, user_name)
+    raise WorldError(f"change did not reach state {until_state}")
+
+
 def _find_change(agent: Any, thread_id: str) -> dict[str, Any] | None:
     try:
         rows = agent.get_table(
@@ -320,16 +509,6 @@ def _assert_plans(record: dict[str, Any], catalog: FixCatalogEntry) -> None:
         expected = str(getattr(catalog, field))
         if stored != expected:
             raise WorldError(f"plan field {field} does not match the catalog")
-
-
-def _go_now(record: dict[str, Any]) -> str:
-    text = stamp_field(record.get("start_date"))
-    if not text:
-        raise WorldError("change start was empty")
-    start = parse_utc(text)
-    from datetime import timedelta
-
-    return (start + timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def stamp_field(value: object) -> str:
@@ -404,94 +583,6 @@ def _await_close(
     return None
 
 
-def _authority_id(authority: Any, user_name: str) -> str:
-    try:
-        rows = authority.get_table(
-            "sys_user",
-            query=f"user_name={user_name}",
-            fields=["sys_id"],
-            limit=2,
-        )
-    except ServiceNowError as exc:
-        raise http_failure("authority user", exc) from None
-    if len(rows) != 1:
-        raise WorldError("authority user was not readable")
-    user_id = str(rows[0].get("sys_id") or "")
-    if len(user_id) != 32:
-        raise WorldError("authority user was not readable")
-    return user_id
-
-
-def _approve(
-    authority: Any,
-    agent: Any,
-    change_id: str,
-    until_state: str,
-    user_name: str,
-) -> None:
-    _require_our_change(agent, change_id)
-    user_id = _authority_id(authority, user_name)
-    deadline = time.time() + 180
-    approver_id = ""
-    query = approval_query(change_id, user_id)
-    while time.time() < deadline and not approver_id:
-        try:
-            rows = authority.get_table(
-                "sysapproval_approver",
-                query=query,
-                fields=["sys_id", "state"],
-                limit=5,
-            )
-        except ServiceNowError as exc:
-            raise http_failure("approval", exc) from None
-        if len(rows) > 1:
-            raise WorldError("more than one requested approver for the authority user")
-        if rows:
-            approver_id = str(rows[0].get("sys_id") or "")
-            break
-        time.sleep(2)
-    if not approver_id:
-        raise WorldError("change has no requested approver")
-    try:
-        authority.update_record("sysapproval_approver", approver_id, {"state": "approved"})
-    except ServiceNowError as exc:
-        raise http_failure("approval", exc) from None
-    print("case approved one")
-    while time.time() < deadline:
-        state = _change_state(agent, change_id)
-        print(f"case approval state={state}")
-        if state == until_state:
-            time.sleep(3)
-            confirmed = _change_state(agent, change_id)
-            print(f"case approval confirmed={confirmed}")
-            if confirmed == until_state:
-                assert_authority_only(authority, change_id, user_name)
-                return
-        elif _requested_for_user(authority, change_id, user_id):
-            try:
-                rows = authority.get_table(
-                    "sysapproval_approver",
-                    query=query,
-                    fields=["sys_id"],
-                    limit=2,
-                )
-            except ServiceNowError as exc:
-                raise http_failure("approval", exc) from None
-            if len(rows) == 1:
-                try:
-                    authority.update_record(
-                        "sysapproval_approver",
-                        str(rows[0].get("sys_id") or ""),
-                        {"state": "approved"},
-                    )
-                except ServiceNowError as exc:
-                    raise http_failure("approval", exc) from None
-                print("case approved one")
-        time.sleep(2)
-    assert_authority_only(authority, change_id, user_name)
-    raise WorldError(f"change did not reach state {until_state}")
-
-
 def _require_our_change(agent: Any, change_id: str) -> None:
     """The authority approves only a change whose correlation is our thread id."""
     try:
@@ -555,16 +646,3 @@ def _change_state(agent: Any, change_id: str) -> str:
     except ServiceNowError as exc:
         raise http_failure("change state", exc) from None
     return str(record.get("state") or "")
-
-
-def _requested_for_user(authority: Any, change_id: str, user_id: str) -> bool:
-    try:
-        rows = authority.get_table(
-            "sysapproval_approver",
-            query=approval_query(change_id, user_id),
-            fields=["sys_id"],
-            limit=2,
-        )
-    except ServiceNowError as exc:
-        raise http_failure("approval", exc) from None
-    return len(rows) == 1

@@ -8,6 +8,10 @@ from e2e.data.history import Ledger
 from e2e.errors import WorldError
 from e2e.settings import Settings
 
+# Read roles proved necessary for the authority to re-read its evidence.
+# Empty means the group memberships were enough. Never itil, admin, or sn_change_write.
+AUTHORITY_ROLES: tuple[str, ...] = ("sn_incident_read", "sn_problem_read")
+
 AUTHORITY_GROUPS = (
     "CAB Approval",
     "Change Management",
@@ -41,7 +45,12 @@ def ensure_service_users(
             settings.sn_problem_password,
             ("problem_coordinator",),
         ),
-        ("authority", settings.sn_authority_user, settings.sn_authority_password, ()),
+        (
+            "authority",
+            settings.sn_authority_user,
+            settings.sn_authority_password,
+            AUTHORITY_ROLES,
+        ),
     )
     ids: dict[str, str] = {}
     for label, user_name, password, roles in specs:

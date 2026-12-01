@@ -203,4 +203,14 @@ def known_error_text(mechanism: str) -> tuple[str, str]:
             "Log rotation stopped. The log directory filled.",
             "Retry the page. Clear the filled log files at the next maintenance window.",
         )
+    if mechanism == "worker_not_restarted":
+        return (
+            "The worker was not restarted. A stuck worker kept the old process.",
+            "Retry the request. Restart the worker at the next maintenance window.",
+        )
+    if mechanism == "cache_not_cleared":
+        return (
+            "The cache was not cleared. A stale page was served.",
+            "Retry the page. Clear the cache at the next maintenance window.",
+        )
     return "", ""

@@ -54,11 +54,8 @@ def execute_scenario(
 
 
 def run_scenarios(settings: Settings, name: str) -> int:
-    report = run_doctor(settings)
-    print(report.text())
-    if not report.ok:
-        raise WorldError("doctor failed before scenario")
     for scenario in scenario_names(name):
+        _doctor_before(settings)
         threads: list[str] = []
         execute_scenario(
             lambda scenario=scenario, threads=threads: _run_one(settings, scenario, threads),
@@ -66,6 +63,17 @@ def run_scenarios(settings: Settings, name: str) -> int:
             lambda ids: _delete(settings, ids),
         )
     return 0
+
+
+def _doctor_before(settings: Settings) -> None:
+    """Stop before the scenario. A failure here is not repaired."""
+    report = run_doctor(settings)
+    print(report.text())
+    if not report.ok:
+        raise WorldError("doctor failed before scenario")
+    warned = [line for line in report.lines if line.startswith("shared instance warn:")]
+    if warned:
+        raise WorldError("doctor warned before scenario")
 
 
 def _run_one(settings: Settings, name: str, threads: list[str]) -> None:

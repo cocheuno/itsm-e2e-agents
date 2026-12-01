@@ -1,0 +1,31 @@
+# Autonomy limits for this build. The change graph keeps its own policy file.
+# A number used by a decision lives here.
+autonomy:
+  approvals_enabled: true
+  auto_approved_normal_per_service_per_7_days: 2
+  open_auto_approved_per_ci: 1
+  blast_radius_max_services: 1
+  tier1_requires_low_risk: true
+  fix_attempts: 2
+  breaker_days: 14
+  reschedule_limit: 2
+delegation:
+  standard: pre_authorized
+  normal_low: decide
+  normal_moderate: decide
+  normal_high: hold
+  emergency: hold
+risk_values:
+  very_high: "1"
+  high: "2"
+  moderate: "3"
+  low: "4"
+lead_time_business_days:
+  standard: 0
+  normal_low: 2
+  normal_moderate: 3
+  normal_high: 5
+  emergency: 0
+freezes:
+  - {name: "SYN Month-End Close Freeze", services: ["SYN Payments DevOps"]}
+  - {name: "SYN Holiday Peak Freeze", services: all}

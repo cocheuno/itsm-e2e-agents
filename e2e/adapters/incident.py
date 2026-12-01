@@ -12,7 +12,6 @@ from cm_agents.data.import_time import parse_utc
 from cm_agents.servicenow.client import ServiceNowError
 
 from e2e.counts import INCIDENTS
-from e2e.data.fixtures import change_world
 from e2e.data.signals import parse_opened, signals_for
 from e2e.data.world import JOB_SCHEDULE, LOOKBACK_DAYS
 from e2e.errors import WorldError
@@ -160,14 +159,16 @@ def cluster_signals(
     *,
     ci_name: str,
     category: str,
+    changes: list[dict[str, Any]],
+    ci_index: dict[str, dict[str, str]],
 ) -> dict[str, Any]:
     """Signals for one CI and category over the lookback, from stored opened_at.
 
     Members are the history and the arrivals on that CI and category whose
     stored open time falls in the lookback of the latest one. The population
-    is every loaded incident. Changes come from the change-world generator.
+    is every loaded incident. The caller supplies the change rows and the CI
+    index. A decision reads those from ServiceNow.
     """
-    changes, ci_index = change_world()
     rows = select_decision_rows(rows)
     prepared: list[tuple[dict[str, Any], dict[str, Any]]] = []
     latest = ""

@@ -27,6 +27,7 @@ def test_runtime_modules_do_not_open_an_admin_client() -> None:
         repo / "e2e" / "case_graph.py",
         repo / "e2e" / "pmsynth.py",
         repo / "e2e" / "adapters",
+        repo / "e2e" / "authority",
         repo / "e2e" / "simulator" / "resolver.py",
         repo / "e2e" / "simulator" / "registry.py",
         repo.parent / "itscm-451z-agent" / "src" / "agent" / "workflow" / "authority.py",
@@ -55,6 +56,7 @@ def test_the_world_simulator_is_listed_apart_from_the_agents() -> None:
         repo / "e2e" / "tick.py",
         repo / "e2e" / "case_graph.py",
         repo / "e2e" / "adapters",
+        repo / "e2e" / "authority",
         repo / "e2e" / "simulator" / "resolver.py",
         repo / "e2e" / "simulator" / "registry.py",
     ]

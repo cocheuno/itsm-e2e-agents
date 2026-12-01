@@ -1260,3 +1260,26 @@ The footprint that is not this build:
 The one-off import `u_syn_e2e_audit_restore` restored audited old values with business rules off, for the window 2026-11-30 17:00:00 through 18:00:00. It wrote 158 change-seed rows (active 158, state 144, activity_due 10) and 38 empty-correlation rows (activity_due 17, company 10, priority 17, each priority 4 back to 5). The 200 `PMSYNTH` rows and the 101 `E2E-INC-` rows had notes and no field change, so they were not written. The other project's 194 noted incidents were not written. System work notes were left: change-seed 164, PMSYNTH 200, empty 68, E2E-INC- 101, other project 194. The incident count stayed 770. The import table, map, and dictionary were removed.
 
 After the repair the change-seed incidents match seed 42 at anchor 2026-10-27, 164 of 164, including the 6 that were New. Open priority 1 or 2 is 33: 21 empty-correlation rows and 12 of the other project's. Change-seed, PMSYNTH, and E2E-INC- contribute 0. Active while resolved or closed is 44, the other project's 2026-12-01 rows.
+
+## Phase 4 authority access
+
+The authority user already inherits `change_manager` from the Change Management group. That role contains `sn_change_write`. `sys_user_has_role.inherited` is true for `sn_change_write` and for `sn_change_read`. This phase did not grant either role. `itil`, `admin`, `sn_incident_write`, and `problem_coordinator` are not on the user.
+
+Group roles, read from `sys_group_has_role`:
+
+| Group | Roles on the group |
+|---|---|
+| Change Management | `change_manager`, `sn_process_mining_analyst` |
+| CAB Approval | none |
+| SYN Store DevOps | none |
+| SYN Payments DevOps | none |
+| SYN Fulfillment DevOps | none |
+| SYN Platform Ops | none |
+
+Before any new grant, a read as this user failed for approvals on the first `SYN-CHG-` change, for the seeded problem, for that problem's work notes, and for an `E2E-INC-` incident. The change, its conflict check, `cmdb_ci`, `cmn_schedule`, and the group `SYN Store DevOps` were readable. The first `SYN-CHG-` change has no `sysapproval_approver` rows. A query for `state=requested^ORstate=approved^ORstate=rejected` returns rows, so the approval table itself is readable. `sn_change_read` and `cmdb_read`, granted one at a time and removed when the failed set did not shrink, were not required. `sn_incident_read` and `sn_problem_read` each shrank the failed set. Both are direct grants (`inherited=false`). `e2e/accounts.py` records those two in `AUTHORITY_ROLES`.
+
+`sn_incident_read` contains `cmdb_read`. `sn_problem_read` contains `cmdb_read`. Neither contains `itil` or a write role.
+
+The negative create probe then posted an incident with correlation `E2E-PROBE-role`. The Table API returned HTTP 200. The row was deleted in the same probe. A later count of that correlation on incident, problem, and change_request was 0. Problem create, change create, and the problem edit were not reached.
+
+Two active incident-create ACLs match. One denies the operation unless the user is authenticated. The other is a script. For a record that is not an accepted major incident, the script sets `answer = true`. That is why this user can create an incident without `sn_incident_write` or `itil`. The change-create ACLs name `sn_change_write` and `itil`. The problem-create ACL names `itil`. Those two creates were not sent.

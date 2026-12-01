@@ -24,14 +24,13 @@ from agent.workflow.authority import (
 from agent.workflow.known_error import match_known_error
 from agent.workflow.triage import category_for_class, priority_on_this_pdi
 from cm_agents.clock import now as clock_now
-from cm_agents.data.generate import SERVICE_BY_NAME
 from cm_agents.servicenow.client import ServiceNowError
 
 from e2e.adapters.incident import ci_names, stamp
 from e2e.counts import INCIDENTS
-from e2e.data.fixtures import change_world
 from e2e.data.world import CATEGORY_BY_CI_CLASS, MARKER
 from e2e.errors import WorldError
+from e2e.evidence import decision_world
 from e2e.guard import assert_run_quiet, latest_incident_stamp
 from e2e.instance import http_failure, open_client
 from e2e.paths import repo_root
@@ -116,10 +115,10 @@ def _triage_open(settings: Settings) -> dict[str, int]:
         timeout=180,
     )
     bind_writes(registry, incident_client, live=True)
-    _changes, ci_index = change_world()
     with open_client(
         settings, settings.sn_incident_user, settings.sn_incident_password
     ) as client:
+        ci_index = decision_world(client).ci_index
         started = latest_incident_stamp(client)
         allowed: set[str] = set()
         try:
@@ -193,10 +192,9 @@ def _handle(
     category = category_for_class(info["ci_class"], CATEGORY_BY_CI_CLASS)
     if not category:
         raise WorldError("arrival CI class has no category")
-    service = SERVICE_BY_NAME.get(info["service"])
-    if service is None:
+    group_name = str(info.get("service") or "")
+    if not group_name:
         raise WorldError("arrival CI service has no group")
-    group_name = str(service["group"])
     group_id = _one(client, "sys_user_group", f"name={group_name}")
     ci_id = _one(client, "cmdb_ci", f"name={ci_name}")
     created = False

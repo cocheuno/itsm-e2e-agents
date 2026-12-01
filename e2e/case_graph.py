@@ -42,23 +42,22 @@ from e2e.adapters.problem import (
     problem_state,
     read_problem,
 )
+from e2e.authority.reasons import RCA_UNCONFIRMED
+from e2e.authority.root_cause import confirmed, decision_note, mechanism_from_note
 from e2e.contracts import FixCatalogEntry, change_idempotency_key, problem_idempotency_key
 from e2e.data.catalog import for_detected
-from e2e.data.fixtures import change_world
 from e2e.data.world import (
     HOLD_EMERGENCY,
     HOLD_FIX_FAILED,
     HOLD_HIGH_RISK,
-    HOLD_RCA_UNCONFIRMED,
     MARKER,
     PHRASES,
 )
 from e2e.errors import WorldError
+from e2e.evidence import decision_world
 from e2e.instance import open_client
 from e2e.settings import Settings
 from e2e.simulator.registry import delivered
-
-AcceptCause = Callable[[str, str], bool]
 
 
 @dataclass(frozen=True)
@@ -76,11 +75,13 @@ class PolicyOverlay:
 
 @dataclass
 class Hooks:
-    accept_cause: AcceptCause | None = None
     overlay: PolicyOverlay | None = None
     base_uri: str = ""
     threads: list[str] | None = None
     check_signals: Callable[[dict[str, Any]], None] | None = None
+    focus: frozenset[str] | None = None
+    unreadable_criterion: str = ""
+    before_decision: Callable[[Any, str], None] | None = None
 
 
 _hooks = Hooks()
@@ -143,7 +144,7 @@ def on_tick(settings: Settings) -> dict[str, Any]:
     ):
         cases = _open_detected(reader, writer)
         created = sum(1 for case in cases if case["created"])
-        if _hooks.accept_cause is not None and _hooks.overlay is not None and _hooks.base_uri:
+        if _hooks.overlay is not None and _hooks.base_uri:
             for case in cases:
                 if _advance(settings, reader, writer, case):
                     advanced += 1
@@ -190,7 +191,8 @@ def _open_detected(reader: Any, writer: Any) -> list[dict[str, Any]]:
             if row is not None:
                 members.append(row)
         correlations = {str(row.get("correlation_id") or "") for row in members}
-        if not (correlations & wanted):
+        focus = _hooks.focus or frozenset()
+        if not (correlations & (wanted | focus)):
             continue
         ci_id = str(candidate.get("cmdb_ci") or "")
         ci_name = id_to_name.get(ci_id, "")
@@ -223,8 +225,7 @@ def _open_detected(reader: Any, writer: Any) -> list[dict[str, Any]]:
 def _advance(settings: Settings, reader: Any, writer: Any, case: dict[str, Any]) -> bool:
     global _result
     overlay = _hooks.overlay
-    accept = _hooks.accept_cause
-    if overlay is None or accept is None:
+    if overlay is None:
         return False
     problem_id = case["problem_id"]
     state = problem_state(writer, problem_id)
@@ -232,8 +233,19 @@ def _advance(settings: Settings, reader: Any, writer: Any, case: dict[str, Any])
         return False
     loaded = load_incidents(reader)
     names = ci_names(reader, {str(row.get("cmdb_ci") or "") for row in loaded})
+    world = decision_world(reader)
+    info = world.ci_index.get(case["ci_name"], {})
+    print(
+        "case ci "
+        f"class={info.get('ci_class') or 'empty'} service={info.get('service') or 'empty'}"
+    )
     signal = cluster_signals(
-        loaded, names, ci_name=case["ci_name"], category=case["category"]
+        loaded,
+        names,
+        ci_name=case["ci_name"],
+        category=case["category"],
+        changes=world.changes,
+        ci_index=world.ci_index,
     )
     _print_signals(signal)
     journal = _journal_has_accept(writer, problem_id)
@@ -270,11 +282,10 @@ def _advance(settings: Settings, reader: Any, writer: Any, case: dict[str, Any])
             "case tokens "
             f"prompt={usage['prompt_tokens']} completion={usage['completion_tokens']}"
         )
-        if not accept(proposed, case["ci_name"]):
-            note(writer, problem_id, f"Hold {HOLD_RCA_UNCONFIRMED}.")
-            raise WorldError(f"hold {HOLD_RCA_UNCONFIRMED}")
-        fired = signal["fired"] or ["none"]
-        note(writer, problem_id, f"Accepted mechanism {proposed}. Signals: {', '.join(fired)}.")
+        text = decision_note(proposed, signal)
+        note(writer, problem_id, text)
+        if not confirmed(proposed, signal):
+            raise WorldError(f"hold {RCA_UNCONFIRMED}")
         members = list(signal["members"])
         linked = link_arrivals(writer, problem_id, members, delivered=delivered())
         noted = note_history(writer, problem_id, members, delivered=delivered())
@@ -299,7 +310,13 @@ def _advance(settings: Settings, reader: Any, writer: Any, case: dict[str, Any])
         proposed = _accepted_mechanism(writer, problem_id)
         linked = int(_result.get("linked") or 0)
         noted = int(_result.get("history") or 0)
-    catalog = _catalog(proposed, case["ci_name"])
+    catalog = _catalog(world.ci_index, proposed, case["ci_name"])
+    if catalog is None:
+        _result["change_number"] = ""
+        _result["rfc_set"] = False
+        _result["plans_match"] = False
+        print("case catalog=none")
+        return changed
     threads = _hooks.threads if _hooks.threads is not None else []
     thread_id = change_idempotency_key(case_id_for(case["key"]), 1)
     problem = read_problem(writer, problem_id)
@@ -319,6 +336,8 @@ def _advance(settings: Settings, reader: Any, writer: Any, case: dict[str, Any])
             proposed_end=overlay.proposed_end,
             requested_at=overlay.requested_at,
             clock=overlay.clock,
+            unreadable=_hooks.unreadable_criterion,
+            before_decision=_hooks.before_decision,
         )
         _result["thread_id"] = thread_id
         _result["change_number"] = str(record.get("number") or "")
@@ -380,14 +399,15 @@ def _majority(rows: list[dict[str, Any]]) -> str:
     return counts.most_common(1)[0][0]
 
 
-def _catalog(mechanism: str, ci_name: str) -> FixCatalogEntry:
-    _changes, ci_index = change_world()
+def _catalog(
+    ci_index: dict[str, dict[str, str]], mechanism: str, ci_name: str
+) -> FixCatalogEntry | None:
     info = ci_index.get(ci_name)
-    if info is None:
-        raise WorldError("cluster CI is not in the change world")
+    if info is None or not info.get("ci_class"):
+        raise WorldError("cluster CI class was not readable")
     row = for_detected(mechanism, str(info["ci_class"]), ci_name)
     if row is None:
-        raise WorldError("catalog entry was not singular")
+        return None
     return FixCatalogEntry(
         mechanism=str(row["mechanism"]),
         ci_class=str(row["ci_class"]),
@@ -445,17 +465,13 @@ def _print_signals(signal: dict[str, Any]) -> None:
 def _journal_has_accept(writer: Any, problem_id: str) -> bool:
     from e2e.adapters.problem import _journal
 
-    return "Accepted mechanism " in _journal(writer, problem_id)
+    return "Decision confirmed. Mechanism " in _journal(writer, problem_id)
 
 
 def _accepted_mechanism(writer: Any, problem_id: str) -> str:
     from e2e.adapters import problem as problem_adapter
 
-    text = problem_adapter._journal(writer, problem_id)
-    for line in text.splitlines():
-        if line.startswith("Accepted mechanism "):
-            return line.split(".", 1)[0].replace("Accepted mechanism ", "").strip()
-    return ""
+    return mechanism_from_note(problem_adapter._journal(writer, problem_id))
 
 
 def _propose(

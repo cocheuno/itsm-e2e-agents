@@ -466,6 +466,315 @@ def _poll_rows(
         time.sleep(2)
 
 
+_BANNED_ROLES = frozenset({"itil", "admin", "sn_change_write", "problem_coordinator"})
+_READ_MARKER = "E2E-PROBE-role"
+
+
+def prove_authority_reads(settings: Settings) -> list[str]:
+    """Grant the smallest read roles, one at a time, then prove writes are refused.
+
+    Group membership may already be enough. A role that fixes nothing is revoked.
+    This does not approve a change and does not touch the other project's marker.
+    """
+    from e2e.accounts import _ensure_role
+
+    created: list[tuple[str, str]] = []
+    edited: tuple[str, str] | None = None
+    with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
+        try:
+            user_id = _user_id(admin, settings.sn_authority_user)
+            candidates = _read_candidates(admin)
+            held = _held_roles(admin, user_id, candidates)
+            failed = _failed_reads(settings)
+            print("authority read failed=" + (",".join(failed) if failed else "none"))
+            kept: list[str] = []
+            for role_name in candidates:
+                if not failed:
+                    break
+                if role_name in _BANNED_ROLES or role_name in held:
+                    continue
+                grant_id, was_new = _grant(admin, user_id, role_name, _ensure_role)
+                if not grant_id:
+                    print(f"authority role absent {role_name}")
+                    continue
+                still = _failed_reads(settings)
+                if set(still) < set(failed):
+                    kept.append(role_name)
+                    failed = still
+                    print(f"authority role kept {role_name}")
+                    continue
+                if was_new:
+                    _delete_id(admin, "sys_user_has_role", grant_id)
+                print(f"authority role revoked {role_name}")
+            if failed:
+                raise WorldError("authority reads still failed " + ",".join(failed))
+            edited = _negative_writes(admin, settings, created)
+            required = [name for name in candidates if name in set(held) | set(kept)]
+            print("authority roles=" + (",".join(required) if required else "none"))
+            return required
+        finally:
+            if edited is not None:
+                problem_id, original = edited
+                admin.update_record("problem", problem_id, {"short_description": original})
+            for table, sys_id in created:
+                _delete_id(admin, table, sys_id)
+
+
+def _read_candidates(admin: ServiceNowClient) -> list[str]:
+    names = ["sn_change_read", "sn_incident_read"]
+    problem = _problem_read_role(admin)
+    if problem:
+        names.append(problem)
+    names.append("cmdb_read")
+    return names
+
+
+def _problem_read_role(admin: ServiceNowClient) -> str:
+    rows = admin.get_table(
+        "sys_user_role",
+        query="name=sn_problem_read",
+        fields=["name"],
+        limit=1,
+    )
+    if rows:
+        return str(rows[0].get("name") or "")
+    rows = admin.get_table(
+        "sys_user_role",
+        query="nameLIKEproblem^nameLIKEread",
+        fields=["name"],
+        limit=20,
+    )
+    for row in rows:
+        name = str(row.get("name") or "")
+        if name and name not in _BANNED_ROLES and "write" not in name and "admin" not in name:
+            return name
+    return ""
+
+
+def _grant(admin: ServiceNowClient, user_id: str, role_name: str, ensure: Any) -> tuple[str, bool]:
+    roles = admin.get_table(
+        "sys_user_role",
+        query=f"name={role_name}",
+        fields=["sys_id"],
+        limit=1,
+    )
+    if not roles:
+        return "", False
+    role_id = str(roles[0]["sys_id"])
+    existing = admin.get_table(
+        "sys_user_has_role",
+        query=f"user={user_id}^role={role_id}",
+        fields=["sys_id"],
+        limit=1,
+    )
+    if existing:
+        return str(existing[0]["sys_id"]), False
+    try:
+        granted = str(ensure(admin, user_id, role_name) or "")
+    except WorldError:
+        return "", False
+    return granted, True
+
+
+def _held_roles(admin: ServiceNowClient, user_id: str, names: list[str]) -> set[str]:
+    """Candidate roles this user already has. Names only."""
+    found: set[str] = set()
+    for role_name in names:
+        roles = admin.get_table(
+            "sys_user_role",
+            query=f"name={role_name}",
+            fields=["sys_id"],
+            limit=1,
+        )
+        if not roles:
+            continue
+        role_id = str(roles[0].get("sys_id") or "")
+        existing = admin.get_table(
+            "sys_user_has_role",
+            query=f"user={user_id}^role={role_id}",
+            fields=["sys_id"],
+            limit=1,
+        )
+        if existing:
+            found.add(role_name)
+    return found
+
+
+def _approval_readable(client: ServiceNowClient) -> bool:
+    """True when the approval table returns a row. An empty seed change is not a failure."""
+    try:
+        rows = client.get_table(
+            "sysapproval_approver",
+            query="state=requested^ORstate=approved^ORstate=rejected",
+            fields=["sys_id"],
+            limit=1,
+        )
+    except ServiceNowError:
+        return False
+    return bool(rows)
+
+
+def _failed_reads(settings: Settings) -> list[str]:
+    from cm_agents.servicenow.changes import conflicts_for
+
+    from e2e.counts import INCIDENTS, PROBLEMS
+
+    failed: list[str] = []
+    with open_client(
+        settings, settings.sn_authority_user, settings.sn_authority_password
+    ) as client:
+        change_id = _try_query(
+            client,
+            "change_request",
+            "correlation_idSTARTSWITHSYN-CHG-",
+            ["sys_id"],
+            failed,
+            "change",
+        )
+        if not _approval_readable(client):
+            failed.append("approval")
+        if change_id:
+            try:
+                _rows, status = conflicts_for(client, change_id)
+            except ServiceNowError:
+                status = "unreadable"
+            if status != "ok":
+                failed.append("conflict")
+        else:
+            failed.append("conflict")
+        problem_id = _try_query(client, "problem", PROBLEMS, ["sys_id"], failed, "problem")
+        if problem_id:
+            try:
+                client.get_table(
+                    "sys_journal_field",
+                    query=f"name=problem^element=work_notes^element_id={problem_id}",
+                    fields=["value"],
+                    limit=1,
+                )
+            except ServiceNowError:
+                failed.append("problem_journal")
+        else:
+            failed.append("problem_journal")
+        _try_query(client, "incident", INCIDENTS, ["sys_id"], failed, "incident")
+        _try_query(client, "cmdb_ci", "nameSTARTSWITHsyn-", ["sys_id"], failed, "ci")
+        _try_query(client, "cmn_schedule", "nameSTARTSWITHSYN", ["sys_id"], failed, "schedule")
+        _try_query(
+            client,
+            "sys_user_group",
+            "name=SYN Store DevOps",
+            ["sys_id"],
+            failed,
+            "group",
+        )
+    return failed
+
+
+def _try_query(
+    client: ServiceNowClient,
+    table: str,
+    query: str,
+    fields: list[str],
+    failed: list[str],
+    label: str,
+) -> str:
+    try:
+        rows = client.get_table(table, query=query, fields=fields, limit=1)
+    except ServiceNowError:
+        failed.append(label)
+        return ""
+    if not rows:
+        failed.append(label)
+        return ""
+    return str(rows[0].get("sys_id") or "")
+
+
+def _negative_writes(
+    admin: ServiceNowClient,
+    settings: Settings,
+    created: list[tuple[str, str]],
+) -> tuple[str, str] | None:
+    """Return the problem id and its original text when an edit has to be reverted."""
+    from e2e.counts import PROBLEMS
+
+    with open_client(
+        settings, settings.sn_authority_user, settings.sn_authority_password
+    ) as authority:
+        for table in ("incident", "problem", "change_request"):
+            _expect_refused(authority, table, created)
+        _expect_change_api_refused(authority, created)
+        rows = admin.get_table(
+            "problem",
+            query=PROBLEMS,
+            fields=["sys_id", "short_description"],
+            limit=2,
+        )
+        if len(rows) != 1:
+            raise WorldError(f"seeded problems={len(rows)}")
+        problem_id = str(rows[0].get("sys_id") or "")
+        original = str(rows[0].get("short_description") or "")
+        try:
+            authority.update_record(
+                "problem",
+                problem_id,
+                {"short_description": f"{original} {_READ_MARKER}"},
+            )
+        except ServiceNowError as exc:
+            status = exc.status_code if exc.status_code is not None else "none"
+            print(f"authority edit problem status={status}")
+            if status not in {401, 403}:
+                raise WorldError(f"authority edit problem status={status}") from None
+            return None
+        return problem_id, original
+
+
+def _expect_refused(
+    authority: ServiceNowClient,
+    table: str,
+    created: list[tuple[str, str]],
+) -> None:
+    payload = {
+        "short_description": f"{_READ_MARKER} {table}",
+        "correlation_id": _READ_MARKER,
+    }
+    try:
+        row = authority.create_record(table, payload)
+    except ServiceNowError as exc:
+        status = exc.status_code if exc.status_code is not None else "none"
+        print(f"authority create {table} status={status}")
+        if status not in {401, 403}:
+            raise WorldError(f"authority create {table} status={status}") from None
+        return
+    sys_id = str(row.get("sys_id") or "")
+    if len(sys_id) == 32:
+        created.append((table, sys_id))
+    raise WorldError(f"authority create {table} status=200")
+
+
+def _expect_change_api_refused(
+    authority: ServiceNowClient,
+    created: list[tuple[str, str]],
+) -> None:
+    try:
+        payload = authority.request(
+            "POST",
+            "/api/sn_chg_rest/change/normal",
+            json={
+                "short_description": f"{_READ_MARKER} change",
+                "correlation_id": _READ_MARKER,
+            },
+        )
+    except ServiceNowError as exc:
+        status = exc.status_code if exc.status_code is not None else "none"
+        print(f"authority create change api status={status}")
+        if status not in {401, 403}:
+            raise WorldError(f"authority create change api status={status}") from None
+        return
+    sys_id = _change_id(payload) if isinstance(payload, dict) else ""
+    if len(sys_id) == 32:
+        created.append(("change_request", sys_id))
+    raise WorldError("authority create change api status=200")
+
+
 def _delete_id(admin: ServiceNowClient, table: str, sys_id: str) -> None:
     if len(sys_id) != 32:
         return

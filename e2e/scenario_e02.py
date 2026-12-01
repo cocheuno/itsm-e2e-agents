@@ -1,4 +1,4 @@
-"""E02. Arrivals, the policy overlay, the Phase 3 helper, and the assertions.
+"""E02. Arrivals, the policy overlay, and the assertions.
 
 The case graph does the work. This module is the only place that names the
 scenario, the CI, and the requested window.
@@ -7,7 +7,6 @@ scenario, the CI, and the requested window.
 from __future__ import annotations
 
 import json
-import sys
 from typing import Any
 
 from cm_agents.clock import pin
@@ -22,6 +21,7 @@ from e2e.errors import WorldError
 from e2e.guard import assert_run_quiet, deployment_incident_ids, latest_incident_stamp
 from e2e.instance import http_failure, open_client
 from e2e.paths import repo_root
+from e2e.scenario_common import print_decision as _print_decision
 from e2e.scenario_records import delete_exact_changes, delete_scenario_threads, delete_unkept
 from e2e.settings import Settings
 from e2e.simulator.deliver import delete_staging, deliver_arrivals
@@ -119,7 +119,6 @@ def _execute(settings: Settings, threads: list[str], correlations: list[str]) ->
     )
     configure(
         Hooks(
-            accept_cause=_accept,
             overlay=overlay,
             base_uri=base_uri,
             threads=threads,
@@ -130,6 +129,7 @@ def _execute(settings: Settings, threads: list[str], correlations: list[str]) ->
     result = last_result()
     _assert_result(result, linked=len(arrivals), history=history)
     _assert_times(settings, arrivals, str(result["problem_correlation"]))
+    _print_decision(settings, threads, str(result["problem_correlation"]), "E02")
     allowed = _arrival_ids(settings, correlations)
     with open_client(settings, settings.sn_incident_user, settings.sn_incident_password) as reader:
         allowed.update(deployment_incident_ids(reader, set(threads)))
@@ -142,15 +142,6 @@ def _execute(settings: Settings, threads: list[str], correlations: list[str]) ->
         f"history={result['history']} confidence={result['confidence']} peak={result['peak']}"
     )
     _write_proof(result)
-
-
-def _accept(proposed: str, ci: str) -> bool:
-    root = str(repo_root())
-    if root not in sys.path:
-        sys.path.insert(0, root)
-    from tests.helpers.decisions import accept_planted_cause
-
-    return accept_planted_cause(proposed, ci, scenario="E02")
 
 
 def _check_signals(signal: dict[str, Any]) -> None:

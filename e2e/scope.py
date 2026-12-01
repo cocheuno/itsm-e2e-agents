@@ -3,8 +3,8 @@
 The other project also writes here. Its correlation starts with SYN-E2E-2026.
 A decision reads the change seed (SYN-CHG-, SYN-OPEN-, SYN-REL-, SYN-INC-)
 and this build (E2E-INC-, E2E-PRB-, and a scenario change thread). Signal (c)
-still comes from the change-world generator. The same filter applies if that
-list is ever mixed with a live row.
+uses the change list the caller passes. A decision passes the live rows.
+The same filter drops an empty correlation and the other project's marker.
 """
 
 from __future__ import annotations

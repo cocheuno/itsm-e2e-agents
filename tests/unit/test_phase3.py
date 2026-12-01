@@ -184,7 +184,7 @@ def test_the_detected_key_is_the_ci_and_category() -> None:
 def test_cluster_signals_match_the_backtest() -> None:
     from e2e.adapters.incident import cluster_signals
     from e2e.data.backtest import run_backtest
-    from e2e.data.fixtures import build_incidents
+    from e2e.data.fixtures import build_incidents, change_world
 
     shaped = []
     for row in build_incidents():
@@ -207,11 +207,14 @@ def test_cluster_signals_match_the_backtest() -> None:
         )
     names = {row["cmdb_ci"]: row["cmdb_ci"] for row in shaped}
     checkout = next(row for row in shaped if row["cmdb_ci"] == "syn-store-checkout")
+    changes, ci_index = change_world()
     signal = cluster_signals(
         shaped,
         names,
         ci_name="syn-store-checkout",
         category=str(checkout["category"]),
+        changes=changes,
+        ci_index=ci_index,
     )
     expected = next(
         row for row in run_backtest()["reports"]["full"]["clusters"] if row["cluster"] == "C02"

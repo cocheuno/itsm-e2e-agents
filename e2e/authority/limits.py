@@ -1,0 +1,228 @@
+"""Cap and breaker ledger. Rebuilt from ServiceNow on every decision.
+
+Counts use this build's change threads only. Empty correlation and the other
+project's marker are not queried.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from cm_agents.data.import_time import parse_utc
+from cm_agents.servicenow.client import ServiceNowError
+
+from e2e.adapters.incident import ref, stamp
+from e2e.authority.policy import approvals_enabled, autonomy, load_policy
+from e2e.errors import WorldError
+from e2e.evidence import DecisionWorld
+from e2e.instance import http_failure
+from e2e.scenario_records import THREAD_ID
+from e2e.scope import select_decision_rows
+
+_OURS = "correlation_idSTARTSWITHSYN-E2E-E2E-"
+_OPEN_PRIORITY = (
+    "active=true^priorityIN1,2^("
+    "correlation_idSTARTSWITHSYN-INC-"
+    "^ORcorrelation_idSTARTSWITHSYN-CHG-"
+    "^ORcorrelation_idSTARTSWITHSYN-OPEN-"
+    "^ORcorrelation_idSTARTSWITHSYN-REL-"
+    "^ORcorrelation_idSTARTSWITHE2E-INC-"
+    "^ORcorrelation_idSTARTSWITHSYN-E2E-E2E-"
+    ")"
+)
+
+
+@dataclass(frozen=True)
+class Ledger:
+    approved_on_service: int
+    open_on_ci: int
+    breaker_open: bool
+    impacted_services: int
+    tier: int
+    kill_switch: bool
+    open_priority: int
+    readable: bool
+
+
+def rebuild(
+    client: Any,
+    world: DecisionWorld,
+    *,
+    ci_name: str,
+    service: str,
+    now: datetime,
+    authority_user: str,
+) -> Ledger:
+    """Count this authority's approvals. An unreadable query is not a pass."""
+    try:
+        changes = client.get_records(
+            "change_request",
+            query=_OURS,
+            fields=[
+                "sys_id",
+                "correlation_id",
+                "cmdb_ci",
+                "state",
+                "type",
+                "close_code",
+                "closed_at",
+                "start_date",
+            ],
+            page_size=50,
+            max_records=40,
+        )
+    except ServiceNowError as exc:
+        raise http_failure("autonomy ledger", exc) from None
+    if len(changes) >= 40:
+        raise WorldError("approval rows exceeded the check")
+    ours = [row for row in changes if THREAD_ID.fullmatch(str(row.get("correlation_id") or ""))]
+    approved = _approved_ids(client, [str(row.get("sys_id") or "") for row in ours], authority_user)
+    week = now - timedelta(days=7)
+    breaker_days = int(autonomy()["breaker_days"])
+    breaker_start = now - timedelta(days=breaker_days)
+    approved_on_service = 0
+    open_on_ci = 0
+    breaker = False
+    for row in ours:
+        change_id = str(row.get("sys_id") or "")
+        if change_id not in approved:
+            continue
+        if str(row.get("type") or "").lower() != "normal":
+            continue
+        name = world.id_to_name.get(ref(row.get("cmdb_ci")), "")
+        info = world.ci_index.get(name, {})
+        if str(info.get("service") or "") != service:
+            continue
+        moment = _moment(row)
+        if moment is not None and week <= moment <= now:
+            approved_on_service += 1
+        if str(row.get("state") or "") != "3" and name == ci_name:
+            open_on_ci += 1
+        closed = stamp(row.get("closed_at"))
+        if (
+            str(row.get("close_code") or "") == "unsuccessful"
+            and closed
+            and breaker_start <= parse_utc(closed) <= now
+        ):
+            breaker = True
+    tier = _tier(world, ci_name)
+    impacted = 1 if service else 0
+    priority, readable = open_priority_count(client, world, service)
+    return Ledger(
+        approved_on_service=approved_on_service,
+        open_on_ci=open_on_ci,
+        breaker_open=breaker,
+        impacted_services=impacted,
+        tier=tier,
+        kill_switch=not approvals_enabled(),
+        open_priority=priority,
+        readable=readable,
+    )
+
+
+def open_priority_count(client: Any, world: DecisionWorld, service: str) -> tuple[int, bool]:
+    """Open P1 or P2 incidents on the service. Other-project rows are not queried."""
+    if not service:
+        return 0, False
+    names = {
+        name
+        for name, info in world.ci_index.items()
+        if info.get("service") == service
+    }
+    try:
+        rows = client.get_records(
+            "incident",
+            query=_OPEN_PRIORITY,
+            fields=["correlation_id", "cmdb_ci", "priority", "active"],
+            page_size=100,
+            max_records=200,
+        )
+    except ServiceNowError:
+        return 0, False
+    kept = select_decision_rows(rows)
+    found = 0
+    for row in kept:
+        name = world.id_to_name.get(ref(row.get("cmdb_ci")), "")
+        if name in names:
+            found += 1
+    return found, True
+
+
+def within_caps(ledger: Ledger, *, risk: str) -> str:
+    """pass, fail, or unreadable. Limits come from policy.yaml."""
+    if not ledger.readable or ledger.tier == 0 or ledger.impacted_services == 0:
+        return "unreadable"
+    policy = load_policy()
+    caps = policy["autonomy"]
+    low = str(policy["risk_values"]["low"])
+    if ledger.approved_on_service >= int(caps["auto_approved_normal_per_service_per_7_days"]):
+        return "fail"
+    if ledger.open_on_ci >= int(caps["open_auto_approved_per_ci"]):
+        return "fail"
+    if ledger.impacted_services > int(caps["blast_radius_max_services"]):
+        return "fail"
+    if caps["tier1_requires_low_risk"] and ledger.tier == 1 and risk != low:
+        return "fail"
+    return "pass"
+
+
+def _tier(world: DecisionWorld, ci_name: str) -> int:
+    schedule = str(world.ci_index.get(ci_name, {}).get("schedule") or "")
+    if "Tier-1" in schedule:
+        return 1
+    if "Tier-2" in schedule:
+        return 2
+    return 3 if schedule else 0
+
+
+def _moment(row: dict[str, Any]) -> datetime | None:
+    text = stamp(row.get("start_date")) or stamp(row.get("closed_at"))
+    if not text:
+        return None
+    return parse_utc(text)
+
+
+def _approved_ids(client: Any, change_ids: list[str], authority_user: str) -> set[str]:
+    usable = [item for item in change_ids if len(item) == 32]
+    if not usable:
+        return set()
+    try:
+        rows = client.get_table(
+            "sysapproval_approver",
+            query="sysapprovalIN" + ",".join(usable) + "^state=approved",
+            fields=["sysapproval", "approver", "sys_updated_by"],
+            limit=40,
+        )
+    except ServiceNowError as exc:
+        raise http_failure("ledger approvals", exc) from None
+    if len(rows) >= 40:
+        raise WorldError("approval rows exceeded the check")
+    names = _user_names(client, [ref(row.get("approver")) for row in rows])
+    found: set[str] = set()
+    for row in rows:
+        name = names.get(ref(row.get("approver"))) or str(row.get("sys_updated_by") or "")
+        if name == authority_user:
+            found.add(ref(row.get("sysapproval")))
+    return found
+
+
+def _user_names(client: Any, user_ids: list[str]) -> dict[str, str]:
+    usable = sorted({item for item in user_ids if len(item) == 32})
+    if not usable:
+        return {}
+    try:
+        rows = client.get_table(
+            "sys_user",
+            query="sys_idIN" + ",".join(usable),
+            fields=["sys_id", "user_name"],
+            limit=len(usable),
+        )
+    except ServiceNowError as exc:
+        raise http_failure("approval user", exc) from None
+    return {
+        str(row.get("sys_id") or ""): str(row.get("user_name") or "")
+        for row in rows
+        if row.get("sys_id")
+    }
