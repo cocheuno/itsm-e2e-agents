@@ -179,9 +179,10 @@ def _ensure_role(admin: ServiceNowClient, user_id: str, role_name: str) -> str:
     if not roles:
         raise AccountError(f"role {role_name} was not found")
     role_id = str(roles[0]["sys_id"])
+    # A contained role inserts inherited=true. That row is not this grant.
     existing = admin.get_table(
         "sys_user_has_role",
-        query=f"user={user_id}^role={role_id}",
+        query=f"user={user_id}^role={role_id}^inherited=false",
         fields=["sys_id"],
         limit=1,
     )
