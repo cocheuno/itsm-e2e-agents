@@ -534,6 +534,7 @@ def _read_candidates(admin: ServiceNowClient) -> list[str]:
     if problem:
         names.append(problem)
     names.append("cmdb_read")
+    names.append("audit_viewer")
     return names
 
 
@@ -691,6 +692,17 @@ def _failed_reads(settings: Settings) -> list[str]:
             failed,
             "group",
         )
+        try:
+            notes = client.get_table(
+                "sys_journal_field",
+                query="name=change_request^element=work_notes",
+                fields=["element"],
+                limit=1,
+            )
+        except ServiceNowError:
+            notes = []
+        if not notes:
+            failed.append("change_journal")
     return failed
 
 

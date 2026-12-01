@@ -9,11 +9,13 @@ from e2e.errors import WorldError
 from e2e.settings import Settings
 
 # Read roles proved necessary for the authority to re-read its evidence.
-# Empty means the group memberships were enough. Never itil, admin, or sn_change_write.
+# audit_viewer is the sys_journal_field read ACL. It contains no other role.
+# Never itil, admin, or sn_change_write.
 AUTHORITY_ROLES: tuple[str, ...] = (
     "sn_change_read",
     "sn_incident_read",
     "sn_problem_read",
+    "audit_viewer",
 )
 
 # The platform puts this group back when its membership row is deleted.

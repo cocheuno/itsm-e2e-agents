@@ -230,7 +230,7 @@ Approval is **delegated change authority**: an agent holds the authority that po
 | `syn.svc.incident_agent` | Triage, workaround, resolve | `sn_incident_write`, `problem_task_analyst` |
 | `syn.svc.problem_agent` | Problems, known errors, RFC request, closed-change and CI-service evidence | `problem_coordinator` and direct `sn_change_read` |
 | `syn.svc.change_agents` (existing) | Intake, risk, scheduling, deployment, review | Unchanged |
-| `syn.svc.change_authority` | Approves or rejects changes | Direct `sn_change_read`, `sn_incident_read`, `sn_problem_read`. Member of CAB Approval, SYN Store DevOps, SYN Fulfillment DevOps, and SYN Platform Ops |
+| `syn.svc.change_authority` | Approves or rejects changes | Direct `sn_change_read`, `sn_incident_read`, `sn_problem_read`, and `audit_viewer`. Member of CAB Approval, SYN Store DevOps, SYN Fulfillment DevOps, and SYN Platform Ops |
 | PDI admin | Seed and teardown only | — |
 
 The problem user reads closed changes for signal (c) and reads the CI service from the CMDB. The incident user keeps triage and the known-error match. `problem_coordinator` contains `sn_change_read` and `sn_change_write`. A direct `sn_change_read` grant names the read. The contained write role was not removed: create and edit of a change return HTTP 200 for this user.
