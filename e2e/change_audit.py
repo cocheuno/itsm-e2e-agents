@@ -19,10 +19,38 @@ from e2e.settings import Settings
 AUDIT_LIMIT = 40
 # A refused write can still touch these. They are not a field of the record.
 META_FIELDS = frozenset({"sys_mod_count", "sys_updated_on"})
+# The platform writes this on the change, under the approver's name, when
+# that user decides an approval row. The probe's other change fields
+# (approval, state, approval_set) were written under the change user's name.
+# Evidence is in docs/DISCOVERY.md. Nothing else is allowed.
+AUTHORITY_APPROVAL_FIELDS = frozenset({"approval_history"})
+# Content fields. An audited write by the authority, problem, or incident
+# user fails the scenario and names that user and the field.
+FORBIDDEN_CHANGE_FIELDS = frozenset(
+    {
+        "implementation_plan",
+        "backout_plan",
+        "test_plan",
+        "risk",
+        "impact",
+        "start_date",
+        "end_date",
+        "work_start",
+        "work_end",
+        "cmdb_ci",
+        "short_description",
+        "description",
+        "justification",
+        "assignment_group",
+        "type",
+        "close_code",
+        "close_notes",
+    }
+)
 
 
 def practice_writers(settings: Settings) -> tuple[tuple[str, str], ...]:
-    """Labels and user names that must not write a change field."""
+    """Labels and user names checked for a change-field write."""
     return (
         ("authority", settings.sn_authority_user),
         ("problem", settings.sn_problem_user),
@@ -61,18 +89,27 @@ def assert_no_change_field_writes(
     change_id: str,
     writers: tuple[tuple[str, str], ...],
 ) -> None:
-    """Fail when one of `writers` has a change_request audit row.
+    """Fail when a practice user wrote a change field this build did not allow.
 
-    Forty rows is the cap. The query is one user at a time so a later user
-    cannot hide an earlier user's rows.
+    The authority user may have `approval_history` only. That is the journal
+    the platform adds when that user decides an approval row. Every other
+    field, and every field written by the problem or incident user, fails.
+    The message names the user and the field. Forty rows is the cap. The
+    query is one user at a time so a later user cannot hide an earlier one.
     """
     for label, user_name in writers:
         fields = _audit_field_names(
             agent,
             f"tablename=change_request^documentkey={change_id}^sys_created_by={user_name}",
         )
-        if fields:
-            raise WorldError(f"{label} wrote change fields " + ",".join(fields))
+        allowed = AUTHORITY_APPROVAL_FIELDS if label == "authority" else frozenset()
+        blocked = [
+            name
+            for name in fields
+            if name not in allowed or name in FORBIDDEN_CHANGE_FIELDS
+        ]
+        if blocked:
+            raise WorldError(f"{label} wrote change fields " + ",".join(blocked))
 
 
 def audit_scenario_changes(
@@ -80,13 +117,13 @@ def audit_scenario_changes(
     threads: list[str],
     keep_ids: set[str],
 ) -> None:
-    """Before delete, no practice user wrote a field on a change this run created."""
+    """Before delete, no practice user wrote a forbidden field on a change this run created."""
     writers = practice_writers(settings)
     with open_client(settings, settings.sn_agent_user, settings.sn_agent_password) as agent:
         change_ids = _new_change_ids(agent, threads, keep_ids)
         for change_id in change_ids:
             assert_no_change_field_writes(agent, change_id, writers)
-    print(f"audit changes={len(change_ids)} fields=none")
+    print(f"audit changes={len(change_ids)} forbidden=none")
 
 
 def approval_audit_ids(agent: Any, approval_id: str, user_name: str) -> dict[str, str]:

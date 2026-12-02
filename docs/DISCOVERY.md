@@ -1471,3 +1471,59 @@ Before the change, on 2026-12-01, all four were `active=true` and `locked_out=fa
 Only `active` was set to false. The platform then set `locked_out` true and removed Conditional Script Writer. `locked_out` was set back to false. A re-add of that group returned HTTP 201 with an empty body, and the membership count stayed 0. Business rule `Contextual Writer Group Management` on `sys_user_grmember` calls `SNC.ScriptingGovernanceUtils.updateScriptWriterGroupMembershipForUser` and removes inactive users from that group. Direct roles were not changed. The approver's other five groups stayed.
 
 Confirmed after that restore: all four are `active=false` and `locked_out=false`. Direct roles match the table above. Groups are none for the incident, problem, and change users. The approver is still in CAB Approval, Change Management, SYN Fulfillment DevOps, SYN Payments DevOps, and SYN Platform Ops.
+
+## Phase 4 approval side effects
+
+A normal change, correlation `E2E-PROBE-approval`, was created by the change user, assigned to SYN Store DevOps, and moved to Assess. State was `-4` and approval was `requested`. The authority user set its own requested approval row to `approved`. HTTP 200. Eight seconds later the change was in Authorize, state `-3`. Approval had been `approved` and the next stage had set it back to `requested`. The change was then deleted. Residue for that correlation was 0.
+
+New `sys_audit` rows on `change_request` for that decision:
+
+| Writer | Field | What changed |
+|---|---|---|
+| authority user | `approval_history` | journal addition recording the approval |
+| change user | `state` | `-4` to `-3` |
+| change user | `approval` | `requested` to `approved`, then `approved` to `requested` |
+| change user | `approval_set` | set, then cleared |
+| change user | `approval_history` | further journal lines for the same decision |
+
+The authority user had no other new field. `approval` and `state` are not on the allow list. They were not written under the authority user's name.
+
+Allowed for the authority user on a change: `approval_history` only.
+
+Forbidden for the authority user, the problem user, and the incident user:
+
+| Field | Dictionary | Label |
+|---|---|---|
+| `implementation_plan` | `change_request` | Implementation plan |
+| `backout_plan` | `change_request` | Backout plan |
+| `test_plan` | `change_request` | Test plan |
+| `risk` | `change_request` | Risk |
+| `justification` | `change_request` | Justification |
+| `type` | `change_request` | Type |
+| `close_code` | `change_request` | Close code |
+| `start_date` | `change_request` | Planned start date |
+| `end_date` | `change_request` | Planned end date |
+| `work_start` | `task` | Actual start |
+| `work_end` | `task` | Actual end |
+| `impact` | `task` | Impact |
+| `cmdb_ci` | `task` | Configuration item |
+| `short_description` | `task` | Short description |
+| `description` | `task` | Description |
+| `assignment_group` | `task` | Assignment group |
+| `close_notes` | `task` | Close notes |
+
+Any other audited field by one of those three users also fails. A field is not allowed because it might be a side effect. The failure names the user and the field.
+
+## Phase 4 private knowledge base
+
+The out-of-box Known Error base was not modified. Its one can-read user criteria is `Users who can access Known Error knowledge base`. The `role` value is a comma-separated list of `itil`, `sn_problem_write`, and `problem_task_analyst`. Its one can-contribute criteria names a role the same way. `match_all` is false.
+
+A base titled `E2E-PROBE Known Errors` was created, with the out-of-box workflow and owner copied and no change to the out-of-box base. The platform also linked can-read `Any User`, can-contribute `Has atleast one role apart from snc_internal KB`, cannot-read and cannot-contribute `Guest User`, wrote a data policy, and created 32 categories. Those creates produced customer updates (the base, the criteria links, and the data policy).
+
+While `Any User` was still linked, a throwaway user with direct `sn_problem_write` and `sn_change_read`, and without `problem_coordinator` or `itil`, created a `kb_knowledge` article in that base with `source` and `cmdb_ci` set. HTTP 200. `publish_article` returned HTTP 200 and `workflow_state=published`. The incident user's query `workflow_state=published^short_descriptionSTARTSWITHE2E-` returned the article with source, CI, and text filled, and the linked problem had `known_error` true and a workaround. The authority user read the same article, with source and `published` filled. The problem's primary known-error article field stayed empty. The throwaway user was deleted.
+
+`Any User` and the broad contribute link were then removed. Can-read was one user criteria whose stored `role` list was `problem_task_analyst`, `sn_incident_write`, `sn_change_read`, `sn_incident_read`, `sn_problem_read`, and `audit_viewer`. Can-contribute was `sn_problem_write`. Article create and publish again returned HTTP 200, and the stored article was published with source and CI set. The incident user's same query returned one article, the seeded one, and did not return the probe article.
+
+That is the failed step. Role criteria on the new base did not let the incident user read the article for the known-error match. The read that worked used `Any User`, which is not limited to roles these users already hold. No role was changed. The endpoint still requires `problem_coordinator`. The problem user still holds `problem_coordinator` and direct `sn_change_read`.
+
+Delete of `kb_knowledge_base` returned HTTP 403. Both delete ACLs have `admin_overrides=false` and a script. One description is `Nobody can delete knowledge bases`. The script calls `KBKnowledgeBase.canDelete`. Category delete returned the same 403. The probe base was set `active=false`. It is still present, with 32 categories, and it has no probe article. The 35 customer-update rows whose target contained `E2E-PROBE` were deleted. No customer-update category was added, because the base was not adopted. Probe residue on the problem, the article, and the change was 0. The throwaway user was deleted.

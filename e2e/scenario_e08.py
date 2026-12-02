@@ -155,18 +155,15 @@ def _assert_authority(settings: Settings, threads: list[str]) -> None:
 
 
 def _assert_change_audit(agent: Any, change_id: str, settings: Settings) -> None:
-    """No practice user wrote a change_request field.
+    """Practice users did not write a forbidden change field.
 
-    The authority check is the same query as before: tablename change_request,
-    this document, that user, cap 40. Problem and incident use the same query.
+    The authority user may have approval_history. The platform writes that
+    journal under the approver's name when the approval row is decided.
     Approval-row updates live on sysapproval_approver and are not read here.
-    A field write on change_request, including one the approval workflow
-    recorded as one of these users, fails this check.
     """
     writers = practice_writers(settings)
     assert_no_change_field_writes(agent, change_id, writers)
-    print("E08 audit authority change fields=none")
-    print("E08 audit problem,incident change fields=none")
+    print("E08 audit forbidden fields=none")
 
 
 def _requested(agent: Any, change_id: str) -> str:

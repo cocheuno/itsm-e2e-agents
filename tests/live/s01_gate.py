@@ -170,7 +170,7 @@ def _delete(change: Path, settings: Any, threads: list[str]) -> None:
     print(f"s01 delete requested={len(threads)}")
     if audit_error is not None:
         raise audit_error
-    print(f"s01 audit changes={checked} fields=none")
+    print(f"s01 audit changes={checked} forbidden=none")
 
 
 if __name__ == "__main__":

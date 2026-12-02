@@ -1,6 +1,6 @@
 # Phase 4
 
-The continuation stopped on the first E08 audit. E02, E04, and E06 had already passed twice and were not run again. E09, E11, S01, the sibling suites, and the extra E02 did not run. Nothing was pushed.
+The gate is still stopped. This continuation changed the change-field assertion and probed a private knowledge base. The incident user could not read that base's article once can-read was limited to roles that user already holds, so the base was not adopted. Roles were not changed. The reseed, E08, and the rest of the gate did not run. Nothing was pushed.
 
 ## Roles
 
@@ -28,9 +28,9 @@ The probe did not raise. The 200 with no effect is a pass.
 
 ## Audit
 
-E08 still fails if the authority user wrote any `change_request` field. The same check now covers the problem user and the incident user, on every change this run created, and it runs before the delete. Approval rows on `sysapproval_approver` are not that check. The cap is 40.
+The stopped run failed because the authority user had written `approval_history`. A later probe, below, showed that this is the only change field the platform writes under that user's name when the approval row is decided. The assertion now allows that field for the authority user and fails the forbidden content fields for the authority, problem, and incident users. The same check still covers every change this run created, before the delete. Approval rows on `sysapproval_approver` are not that check. The cap is 40.
 
-The change closed successful. Problem `PRB0040100`, article `KB0010040`, problem state 107. Signals were `a=log_rotation_stopped b=log_rotation_stopped c=log_rotation_stopped d=False`, and the case line was `class=cmdb_ci_appl service=SYN Online Store`. The audit then raised `authority wrote change fields approval_history`. That field is on the change. Cleanup still deleted the run and returned to incidents=101, problems=1, articles=1, changes=0. The assertion was not weakened and the run was not repeated.
+The change closed successful. Problem `PRB0040100`, article `KB0010040`, problem state 107. Signals were `a=log_rotation_stopped b=log_rotation_stopped c=log_rotation_stopped d=False`, and the case line was `class=cmdb_ci_appl service=SYN Online Store`. The audit then raised `authority wrote change fields approval_history`. That field is on the change. Cleanup still deleted the run and returned to incidents=101, problems=1, articles=1, changes=0. At that stop the assertion was left unchanged and the run was not repeated. The allow-list in this section is the later change.
 
 ## Other project's users
 
@@ -76,3 +76,19 @@ pytest -q
 ```
 
 The three sibling offline suites were not run. `ChangeManagementAgent`, `pm-agent-e2e`, and `itscm-451z-agent` were not edited.
+
+## Private knowledge base
+
+The out-of-box Known Error base was not modified. A base titled `E2E-PROBE Known Errors` was created. The platform linked can-read `Any User`, a broad can-contribute rule, guest cannot-read and cannot-contribute, a data policy, and 32 categories. Those creates produced customer updates.
+
+With `Any User` still linked, a throwaway user holding `sn_problem_write` and `sn_change_read`, and not `problem_coordinator` or `itil`, created an article with `source` and `cmdb_ci` and published it. HTTP 200, `workflow_state=published`. The incident user saw it on the known-error query. The authority user read it. The primary article field stayed empty.
+
+After `Any User` was removed, can-read named the roles those two users already hold (`problem_task_analyst`, `sn_incident_write`, `sn_change_read`, `sn_incident_read`, `sn_problem_read`, `audit_viewer`) and can-contribute named `sn_problem_write`. Create and publish still returned HTTP 200. The incident user's query returned only the seeded article. That is the failed step. The base was not adopted. No role was changed. The endpoint still requires `problem_coordinator`.
+
+Delete of the base returned HTTP 403. The ACL description is `Nobody can delete knowledge bases`. The base was set inactive and is still on the instance, with its 32 categories and no probe article. The 35 customer-update rows whose target contained `E2E-PROBE` were deleted. No customer-update category was added.
+
+The four users of the other project stay inactive.
+
+## This continuation's tests
+
+`ruff check e2e tests` passed. `pytest -q` was 93 passed and 1 failed. The failure is `test_live_checkouts_match_pins`: the ChangeManagementAgent checkout is not the commit named in `config/pins.json`. This continuation did not change that repository or the pin. The live gate was not run.

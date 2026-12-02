@@ -42,6 +42,35 @@ def test_authority_field_write_uses_the_same_message() -> None:
         assert_no_change_field_writes(agent, "a" * 32, (("authority", "authority-user"),))
 
 
+def test_authority_approval_history_is_the_only_allowed_field() -> None:
+    agent = _Agent([{"fieldname": "approval_history"}])
+    assert_no_change_field_writes(agent, "a" * 32, (("authority", "authority-user"),))
+
+
+def test_authority_state_is_not_allowed_without_audit_evidence() -> None:
+    agent = _Agent([{"fieldname": "state"}])
+    with pytest.raises(WorldError, match="authority wrote change fields state"):
+        assert_no_change_field_writes(agent, "a" * 32, (("authority", "authority-user"),))
+
+
+def test_problem_user_cannot_write_approval_history() -> None:
+    agent = _Agent([{"fieldname": "approval_history"}])
+    with pytest.raises(WorldError, match="problem wrote change fields approval_history"):
+        assert_no_change_field_writes(agent, "a" * 32, (("problem", "problem-user"),))
+
+
+def test_allowed_field_does_not_hide_a_forbidden_field() -> None:
+    agent = _Agent([{"fieldname": "approval_history"}, {"fieldname": "start_date"}])
+    with pytest.raises(WorldError, match="authority wrote change fields start_date"):
+        assert_no_change_field_writes(agent, "a" * 32, (("authority", "authority-user"),))
+
+
+def test_forbidden_field_names_the_incident_user() -> None:
+    agent = _Agent([{"fieldname": "close_notes"}])
+    with pytest.raises(WorldError, match="incident wrote change fields close_notes"):
+        assert_no_change_field_writes(agent, "a" * 32, (("incident", "incident-user"),))
+
+
 def test_audit_cap_fails_closed() -> None:
     rows = [{"fieldname": "state"} for _ in range(AUDIT_LIMIT)]
     agent = _Agent(rows)

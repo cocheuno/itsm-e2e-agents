@@ -40,6 +40,7 @@ Grants were added one role at a time. `snc_basic_auth_api_access` is reserved fo
 - Reading the published known-error article and the problem it points at needed one more role. `problem_task_analyst` is that role. `itil` was not added. The tick uses the incident user for those reads. Admin is not used at run time.
 - Problem create, `incident.parent`, `problem.rfc`, known error, `primary_known_error_article`, and the incident link (parent plus a work note) succeeded with `problem_coordinator`. `itil` was not added.
 - Table API article publish returned HTTP 200 and stayed `draft`, so `knowledge`, `sn_km_contribute`, and `knowledge_admin` were not added. `publish_article` published the tagged article with `problem_coordinator` only.
+- A private knowledge base for this build was probed and not adopted. The problem user still holds `problem_coordinator` because that is what lets the endpoint move a problem and what the out-of-box Known Error base requires for a new article. The limitation is in `docs/DISCOVERY.md`.
 - The authority probe counted direct roles only (`direct_role_count=0`, `inherited=false`) and `web_service_access_only=true`. The probe inserted Change Management and CAB Approval. The membership read-back also listed Conditional Script Writer. `approver_user` and `itil` were not added. Change Management granted `change_manager`, which contains `sn_change_write`. That membership was later removed. The current direct roles and groups are in `docs/DISCOVERY.md`.
 
 ## Problem state
