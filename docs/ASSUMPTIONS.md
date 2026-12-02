@@ -8,7 +8,7 @@ The orchestrator reads thirteen names from `.env`: `SN_INSTANCE_URL`, `SN_ADMIN_
 
 ## Interpreter and pins
 
-`uv` selected CPython 3.13.2 for this repository. `requires-python` stays `>=3.12`. The three sibling checkouts are pinned in `config/pins.json` because a uv path source does not pin a commit. `e2e doctor` fails when a checkout differs. The imported ChangeManagementAgent commit is `811e8fd6e4969ebabedd48aa37e593fe8b24b281`, which is later than the architecture's `9450f95`.
+`uv` selected CPython 3.13.2 for this repository. `requires-python` stays `>=3.12`. The three sibling checkouts are pinned in `config/pins.json` because a uv path source does not pin a commit. `e2e doctor` fails when a checkout differs. The imported ChangeManagementAgent commit is `efe10c9c9638d6dabddc8b086335ad1c58105a91`. Between `811e8fd` and that commit, only `docs/END_TO_END_PROJECT_SUMMARY.md` and `docs/architecture/CASE_VIEWER_DESIGN.md` differ. `811e8fd` is later than the architecture's `9450f95`.
 
 ## Where the fork lives
 
@@ -40,7 +40,10 @@ Grants were added one role at a time. `snc_basic_auth_api_access` is reserved fo
 - Reading the published known-error article and the problem it points at needed one more role. `problem_task_analyst` is that role. `itil` was not added. The tick uses the incident user for those reads. Admin is not used at run time.
 - Problem create, `incident.parent`, `problem.rfc`, known error, `primary_known_error_article`, and the incident link (parent plus a work note) succeeded with `problem_coordinator`. `itil` was not added.
 - Table API article publish returned HTTP 200 and stayed `draft`, so `knowledge`, `sn_km_contribute`, and `knowledge_admin` were not added. `publish_article` published the tagged article with `problem_coordinator` only.
-- A private knowledge base for this build was probed and not adopted. The problem user still holds `problem_coordinator` because that is what lets the endpoint move a problem and what the out-of-box Known Error base requires for a new article. The limitation is in `docs/DISCOVERY.md`.
+- Creating a known-error article requires `itil` on this instance, and `itil` contains `sn_change_write`, so the problem user is technically able to write a change. That user keeps `problem_coordinator` and direct `sn_change_read`. `problem_coordinator` contains `sn_change_write`. Known errors stay in the out-of-box Known Error knowledge base. The endpoint still requires `problem_coordinator`.
+- The control is detective, not preventive: every scenario that creates a change asserts from `sys_audit` that the problem user, the incident user, and the authority user wrote none of the forbidden fields. The authority user may have `approval_history` only. That journal is the platform's record of the approval, and the evidence is in `docs/DISCOVERY.md`.
+- The authority user is prevented outright: it holds only read roles and is refused on change and problem writes.
+- A separate knowledge base was tried and rejected. It failed the incident user's read once can-read was limited to roles that user already holds, it produced platform-created records, and it cannot be deleted. The leftover base is recorded in `docs/DISCOVERY.md`. No further knowledge base will be created for this build.
 - The authority probe counted direct roles only (`direct_role_count=0`, `inherited=false`) and `web_service_access_only=true`. The probe inserted Change Management and CAB Approval. The membership read-back also listed Conditional Script Writer. `approver_user` and `itil` were not added. Change Management granted `change_manager`, which contains `sn_change_write`. That membership was later removed. The current direct roles and groups are in `docs/DISCOVERY.md`.
 
 ## Problem state

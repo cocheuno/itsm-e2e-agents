@@ -1,6 +1,6 @@
 # Phase 4
 
-The gate is still stopped. This continuation changed the change-field assertion and probed a private knowledge base. The incident user could not read that base's article once can-read was limited to roles that user already holds, so the base was not adopted. Roles were not changed. The reseed, E08, and the rest of the gate did not run. Nothing was pushed.
+The fallback is in place. Roles are unchanged, known errors stay in the out-of-box Known Error base, and the endpoint still requires `problem_coordinator`. Every scenario that creates a change audits the forbidden fields before delete. The gate from E08 passed. One E08 attempt and one E02 attempt were repeated, as recorded below. Nothing was pushed.
 
 ## Roles
 
@@ -79,16 +79,64 @@ The three sibling offline suites were not run. `ChangeManagementAgent`, `pm-agen
 
 ## Private knowledge base
 
-The out-of-box Known Error base was not modified. A base titled `E2E-PROBE Known Errors` was created. The platform linked can-read `Any User`, a broad can-contribute rule, guest cannot-read and cannot-contribute, a data policy, and 32 categories. Those creates produced customer updates.
+The out-of-box Known Error base was not modified. A base titled `E2E-PROBE Known Errors` was created. The platform linked can-read `Any User`, a broad can-contribute rule, guest cannot-read and cannot-contribute, and a data policy. Those creates produced customer updates. The figure of 32 categories was every `kb_category` row. That table has no knowledge-base field.
 
 With `Any User` still linked, a throwaway user holding `sn_problem_write` and `sn_change_read`, and not `problem_coordinator` or `itil`, created an article with `source` and `cmdb_ci` and published it. HTTP 200, `workflow_state=published`. The incident user saw it on the known-error query. The authority user read it. The primary article field stayed empty.
 
 After `Any User` was removed, can-read named the roles those two users already hold (`problem_task_analyst`, `sn_incident_write`, `sn_change_read`, `sn_incident_read`, `sn_problem_read`, `audit_viewer`) and can-contribute named `sn_problem_write`. Create and publish still returned HTTP 200. The incident user's query returned only the seeded article. That is the failed step. The base was not adopted. No role was changed. The endpoint still requires `problem_coordinator`.
 
-Delete of the base returned HTTP 403. The ACL description is `Nobody can delete knowledge bases`. The base was set inactive and is still on the instance, with its 32 categories and no probe article. The 35 customer-update rows whose target contained `E2E-PROBE` were deleted. No customer-update category was added.
+Delete of the base returned HTTP 403. The ACL description is `Nobody can delete knowledge bases`. The base was set inactive. It is `sys_id` `3735b12fc3705710aef2be1d05013100`. It has no article, no access rule, no data policy, and no category of its own. A bad category query deleted `How To` and `Service Design Package`. Both were restored with their original sys_ids. The 35 customer-update rows whose target contained `E2E-PROBE` were deleted. Earlier phases left such rows in place. No customer-update category was added.
 
 The four users of the other project stay inactive.
 
-## This continuation's tests
+## Fallback
 
-`ruff check e2e tests` passed. `pytest -q` was 93 passed and 1 failed. The failure is `test_live_checkouts_match_pins`: the ChangeManagementAgent checkout is not the commit named in `config/pins.json`. This continuation did not change that repository or the pin. The live gate was not run.
+Creating a known-error article requires `itil` on this instance, and `itil` contains `sn_change_write`, so the problem user is technically able to write a change. The control is detective. The authority user holds only read roles and is refused on change and problem writes. The separate knowledge base was not adopted. The same words are in `docs/ASSUMPTIONS.md` and in architecture §5.2.
+
+`run_cleaned` already called E02's cleanup, and that cleanup already calls `audit_scenario_changes`. E04, E06, E08, E09, and E11 use `run_cleaned`. E08 also checks the one change before cleanup. S01 checks its own thread before delete. Phase 5 modules are not in the tree. A unit test fails if one of them is added without `run_cleaned` or `audit_scenario_changes`.
+
+The files that differ between ChangeManagementAgent `811e8fd` and `efe10c9` are `docs/END_TO_END_PROJECT_SUMMARY.md` and `docs/architecture/CASE_VIEWER_DESIGN.md`. The pin is now `efe10c9c9638d6dabddc8b086335ad1c58105a91`.
+
+## Probe residue
+
+`E2E-PROBE Known Errors` remains, `sys_id` `3735b12fc3705710aef2be1d05013100`, `active=false`. Admin delete returned HTTP 403. It has no article, no access-rule link, no data policy, and no category whose parent is that base. `kb_category` has no `kb_knowledge_base` field, so an earlier count of 32 was every category on the instance. A query on that missing field returned those rows unfiltered and deleted `How To` and `Service Design Package`. Both were inserted again with their original sys_ids, and the category count returned to 32. That insert wrote no `sys_update_xml`. The 35 `sys_update_xml` rows whose target contained `E2E-PROBE` were deleted. Earlier phases left their update rows in place. `nameLIKEE2E-PROBE` is now 0. The out-of-box Known Error base still has one can-read link.
+
+## Gate
+
+Reseed printed `outside incident updates=0`, `seed: incidents=101 problems=1 articles=1 changes=0`, and `doctor: ok`. Pins matched. `problem.ke_associated` had none since `2026-11-30 17:00:04`.
+
+The first E08 attempt held `rca_unconfirmed` because the model reply was not a closed-list mechanism id. No change was created. Counts returned to the seed. The recorded run is the next one.
+
+E08 passed twice. Each run closed a normal change, `close_code=successful`, `created_by` the change user, with the authority user's approval rows `approved`. `E08 audit forbidden fields=none` and `audit changes=1 forbidden=none`. Counts were the seed before and after.
+
+E09 passed twice. Each run held `criterion_unreadable` while the change was still Assess, and `audit changes=1 forbidden=none`.
+
+E11 passed twice. Each run held `rca_unconfirmed` with no change, and `audit changes=0 forbidden=none`.
+
+S01 passed. The standard change closed `successful` with start `2026-11-08 03:00:00`. `s01 audit changes=1 forbidden=none`. End-to-end counts were unchanged. The other project's counts stayed incidents 238, problems 1, changes 1, articles 1.
+
+The E02 attempt inside that same process failed before a change existed: `change graph status=none type=NameError name 'Any' is not defined`. Counts returned to the seed. A separate E02 run then passed. Signals matched the backtest, the normal change closed `successful`, and `audit changes=1 forbidden=none`.
+
+E04 passed. The standard template closed `successful` with zero approval rows, and `audit changes=1 forbidden=none`.
+
+E06 passed. The decoy held `rca_unconfirmed`. The cache known error was published with no change, and `audit changes=0 forbidden=none`.
+
+## Tests
+
+`ruff check e2e tests` passed. `pytest -q` was 95 passed.
+
+Sibling offline suites, from each repository's own environment:
+
+```
+ChangeManagementAgent: pytest -m "not live" -q --tb=line
+174 passed, 14 deselected in 69.61s
+
+itscm-451z-agent: python -m pytest -q --tb=line
+110 passed, 2 skipped, 7 warnings in 18.06s
+
+pm-agent-e2e: python -m unittest discover tests
+Ran 17 tests in 0.061s
+OK
+```
+
+No file in those three repositories was edited.

@@ -26,7 +26,11 @@ def run_cleaned(
     label: str,
     body: Callable[[list[str]], None],
 ) -> None:
-    """Start from the seeded counts, run body, then delete what body created."""
+    """Start from the seeded counts, run body, then audit and delete what body created.
+
+    Cleanup reads sys_audit before the delete. E02 uses that same cleanup.
+    A Phase 5 scenario uses this function so it gets the same assertion.
+    """
     from e2e.scenario_e02 import _cleanup, _snapshot
 
     clear_hooks()
