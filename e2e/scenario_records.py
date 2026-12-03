@@ -15,17 +15,28 @@ from cm_agents.servicenow.client import ServiceNowClient, ServiceNowError
 
 from e2e.errors import WorldError
 from e2e.instance import http_failure
+from e2e.retire import delete_owned
 
 # Case id is E2E- plus 8 hex. Attempt starts at 1.
 THREAD_ID = re.compile(r"^SYN-E2E-E2E-[0-9a-f]{8}-CHG-[1-9][0-9]*$")
 _SEED_PREFIXES = ("SYN-CHG-", "SYN-OPEN-", "SYN-REL-", "SYN-INC-")
 # task_ci delete is aborted by the change model. Deleting the change removes it.
 _CHANGE_CHILDREN = (
-    ("sysapproval_approver", "sysapproval={change_id}", "approval"),
-    ("sysapproval_group", "parent={change_id}", "approval group"),
-    ("change_task", "change_request={change_id}^ORparent={change_id}", "change task"),
-    ("task_cmdb_ci_service", "task={change_id}", "affected service"),
-    ("conflict", "change={change_id}^ORconflicting_change={change_id}", "conflict"),
+    ("sysapproval_approver", "sysapproval={change_id}", "approval", ("sysapproval",)),
+    ("sysapproval_group", "parent={change_id}", "approval group", ("parent",)),
+    (
+        "change_task",
+        "change_request={change_id}^ORparent={change_id}",
+        "change task",
+        ("change_request", "parent"),
+    ),
+    ("task_cmdb_ci_service", "task={change_id}", "affected service", ("task",)),
+    (
+        "conflict",
+        "change={change_id}^ORconflicting_change={change_id}",
+        "conflict",
+        ("change", "conflicting_change"),
+    ),
 )
 
 
@@ -64,13 +75,7 @@ def delete_unkept(admin: ServiceNowClient, table: str, query: str, keep: set[str
         sys_id = str(row.get("sys_id") or "")
         if len(sys_id) != 32 or sys_id in keep:
             continue
-        try:
-            admin.delete_record(table, sys_id)
-        except ServiceNowError as exc:
-            if exc.status_code == 404:
-                continue
-            code = exc.status_code if exc.status_code is not None else "none"
-            raise WorldError(f"delete {table} failed HTTP {code}") from None
+        delete_owned(admin, table, [sys_id])
         removed += 1
     return removed
 
@@ -103,6 +108,30 @@ def delete_exact_changes(
     return len(thread_ids)
 
 
+def delete_owned_change(admin: ServiceNowClient, change_id: str) -> None:
+    """Delete one change and the child rows that point at it.
+
+    ``delete_owned`` still accepts the change only when that row is owned.
+    ``task_ci`` is not deleted here. Removing the change removes it, and a
+    row that remains is an error.
+    """
+    if len(change_id) != 32:
+        raise WorldError("delete refused on change_request")
+    parent = ("change_request", change_id)
+    for table, child_query, name, fields in _CHANGE_CHILDREN:
+        _delete_matching(
+            admin,
+            table,
+            child_query.format(change_id=change_id),
+            name,
+            parent=(*parent, fields),
+        )
+    delete_owned(admin, "change_request", [change_id])
+    left = _rows(admin, "task_ci", f"task={change_id}", ["sys_id"])
+    if left:
+        raise WorldError(f"task ci left={len(left)}")
+
+
 def delete_scenario_threads(admin: ServiceNowClient, thread_ids: list[str]) -> None:
     """Delete the change and the deployment incident for each thread id."""
     for thread_id in thread_ids:
@@ -113,17 +142,11 @@ def delete_scenario_threads(admin: ServiceNowClient, thread_ids: list[str]) -> N
             change_id = str(change.get("sys_id") or "")
             if len(change_id) != 32:
                 continue
-            for table, child_query, name in _CHANGE_CHILDREN:
-                _delete_matching(admin, table, child_query.format(change_id=change_id), name)
             state = str(change.get("state") or "")
             try:
-                admin.delete_record("change_request", change_id)
-            except ServiceNowError as exc:
-                code = exc.status_code if exc.status_code is not None else "none"
-                raise WorldError(f"change delete failed HTTP {code} state={state}") from None
-            left = _rows(admin, "task_ci", f"task={change_id}", ["sys_id"])
-            if left:
-                raise WorldError(f"task ci left={len(left)}")
+                delete_owned_change(admin, change_id)
+            except WorldError as exc:
+                raise WorldError(f"{exc} state={state}") from None
 
 
 def _rows(
@@ -146,15 +169,19 @@ def _rows(
         raise http_failure(f"query {table}", exc) from None
 
 
-def _delete_matching(admin: ServiceNowClient, table: str, query: str, name: str) -> None:
+def _delete_matching(
+    admin: ServiceNowClient,
+    table: str,
+    query: str,
+    name: str,
+    *,
+    parent: tuple[str, str, tuple[str, ...]] | None = None,
+) -> None:
     for row in _rows(admin, table, query, ["sys_id"]):
         sys_id = str(row.get("sys_id") or "")
         if len(sys_id) != 32:
             continue
         try:
-            admin.delete_record(table, sys_id)
-        except ServiceNowError as exc:
-            if exc.status_code == 404:
-                continue
-            code = exc.status_code if exc.status_code is not None else "none"
-            raise WorldError(f"delete {name} failed HTTP {code}") from None
+            delete_owned(admin, table, [sys_id], parent=parent)
+        except WorldError as exc:
+            raise WorldError(f"delete {name} failed {exc}") from None

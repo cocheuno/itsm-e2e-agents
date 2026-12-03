@@ -45,7 +45,7 @@ def test_change_thread_id_keeps_the_syn_prefix() -> None:
 
 
 def test_scenario_delete_does_not_delete_task_ci_directly() -> None:
-    tables = [table for table, _query, _name in _CHANGE_CHILDREN]
+    tables = [table for table, _query, _name, _fields in _CHANGE_CHILDREN]
     assert "task_ci" not in tables
     assert "change_request" not in tables
     assert "sysapproval_approver" in tables

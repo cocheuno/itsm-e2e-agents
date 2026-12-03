@@ -13,6 +13,8 @@ from typing import Any
 
 from cm_agents.servicenow.client import ServiceNowClient, ServiceNowError
 
+from e2e.retire import delete_owned
+
 ENDPOINT_NAME = "[E2E] Problem State"
 SERVICE_ID = "syne2e_problem_state"
 PROBLEM_TAG = "E2E-"
@@ -288,16 +290,18 @@ def _operations(admin: ServiceNowClient, definition_id: str) -> list[dict[str, A
 
 
 def _delete_unlisted(admin: ServiceNowClient, definition_id: str, keep: set[str]) -> None:
+    parent = ("sys_ws_definition", definition_id, ("web_service_definition",))
     for operation in _operations(admin, definition_id):
         if str(operation.get("name") or "") in keep:
             continue
-        _delete(admin, "sys_ws_operation", str(operation.get("sys_id") or ""))
+        _delete(admin, "sys_ws_operation", str(operation.get("sys_id") or ""), parent=parent)
 
 
-def _delete(admin: ServiceNowClient, table: str, sys_id: str) -> None:
-    if len(sys_id) != 32:
-        return
-    try:
-        admin.delete_record(table, sys_id)
-    except ServiceNowError:
-        return
+def _delete(
+    admin: ServiceNowClient,
+    table: str,
+    sys_id: str,
+    *,
+    parent: tuple[str, str, tuple[str, ...]] | None = None,
+) -> None:
+    delete_owned(admin, table, [sys_id], parent=parent, ignore_forbidden=True)

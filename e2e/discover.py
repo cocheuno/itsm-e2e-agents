@@ -12,6 +12,7 @@ from cm_agents.servicenow.client import ServiceNowClient, ServiceNowError
 from cm_agents.settings import redact_text
 
 from e2e import state_api
+from e2e.retire import delete_owned
 from e2e.settings import Settings, repo_root
 
 MARKER = "SYN-PROBE"
@@ -2682,11 +2683,32 @@ def _cleanup(client: ServiceNowClient) -> None:
         change_id = str(change.get("sys_id") or "")
         if not change_id:
             continue
-        _delete_where(client, "sysapproval_approver", f"sysapproval={change_id}")
-        _delete_where(client, "sysapproval_group", f"parent={change_id}")
-        _delete_where(client, "change_task", f"change_request={change_id}^ORparent={change_id}")
-        _delete_where(client, "task_ci", f"task={change_id}")
-        _delete_where(client, "conflict", f"change={change_id}^ORconflicting_change={change_id}")
+        parent = ("change_request", change_id)
+        _delete_where(
+            client,
+            "sysapproval_approver",
+            f"sysapproval={change_id}",
+            parent=(*parent, ("sysapproval",)),
+        )
+        _delete_where(
+            client,
+            "sysapproval_group",
+            f"parent={change_id}",
+            parent=(*parent, ("parent",)),
+        )
+        _delete_where(
+            client,
+            "change_task",
+            f"change_request={change_id}^ORparent={change_id}",
+            parent=(*parent, ("change_request", "parent")),
+        )
+        _delete_where(client, "task_ci", f"task={change_id}", parent=(*parent, ("task",)))
+        _delete_where(
+            client,
+            "conflict",
+            f"change={change_id}^ORconflicting_change={change_id}",
+            parent=(*parent, ("change", "conflicting_change")),
+        )
         _delete_id(client, "change_request", change_id)
     users = _safe_rows(
         client,
@@ -2698,8 +2720,9 @@ def _cleanup(client: ServiceNowClient) -> None:
         user_id = str(user.get("sys_id") or "")
         if not user_id:
             continue
-        _delete_where(client, "sys_user_grmember", f"user={user_id}")
-        _delete_where(client, "sys_user_has_role", f"user={user_id}^inherited=false")
+        parent = ("sys_user", user_id, ("user",))
+        _delete_where(client, "sys_user_grmember", f"user={user_id}", parent=parent)
+        _delete_where(client, "sys_user_has_role", f"user={user_id}^inherited=false", parent=parent)
         _delete_id(client, "sys_user", user_id)
 
 
@@ -2789,18 +2812,27 @@ def _safe_rows(
         return []
 
 
-def _delete_where(client: ServiceNowClient, table: str, query: str) -> None:
+def _delete_where(
+    client: ServiceNowClient,
+    table: str,
+    query: str,
+    *,
+    parent: tuple[str, str, tuple[str, ...]] | None = None,
+) -> None:
     for row in _safe_rows(client, table, query, ["sys_id"]):
-        _delete_id(client, table, str(row.get("sys_id") or ""))
+        _delete_id(client, table, str(row.get("sys_id") or ""), parent=parent)
 
 
-def _delete_id(client: ServiceNowClient, table: str, sys_id: str) -> None:
+def _delete_id(
+    client: ServiceNowClient,
+    table: str,
+    sys_id: str,
+    *,
+    parent: tuple[str, str, tuple[str, ...]] | None = None,
+) -> None:
     if not _SYS_ID.fullmatch(sys_id):
         return
-    try:
-        client.delete_record(table, sys_id)
-    except ServiceNowError:
-        return
+    delete_owned(client, table, [sys_id], parent=parent, ignore_forbidden=True)
 
 
 def _write(evidence: dict[str, Any], secret_bag: list[str]) -> None:

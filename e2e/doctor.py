@@ -8,6 +8,8 @@ from datetime import datetime, timedelta
 from cm_agents.discover import evaluate_outbound_email
 from cm_agents.servicenow.client import ServiceNowClient, ServiceNowError
 
+from e2e.fields import prime
+from e2e.instance import CheckingClient
 from e2e.pins import PinsError, pin_mismatches
 from e2e.scope import OTHER_PROJECT_USERS
 from e2e.seed_match import change_seed_field_report
@@ -83,20 +85,22 @@ def run_doctor(settings: Settings) -> DoctorReport:
     close_script_targets = 0
     ke_clear = True
     seed_fields_ok = True
-    with ServiceNowClient(
+    with CheckingClient(
         settings.sn_instance_url,
         settings.sn_admin_user,
         settings.sn_admin_password,
         secrets=settings.secret_values(),
+        timeout=180,
     ) as admin:
         try:
             admin.request("GET", "/api/now/ui/user/current")
-            build_rows = _build_properties(admin)
         except ServiceNowError as exc:
             if exc.status_code in (401, 403):
                 lines.append("admin login: failed")
                 return DoctorReport(lines, ok=False)
             raise
+        prime(admin)
+        build_rows = _build_properties(admin)
         admin_ok = True
         lines.append("admin login: ok")
         lines.append(_build_line(build_rows))

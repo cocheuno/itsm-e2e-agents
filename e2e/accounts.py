@@ -6,6 +6,7 @@ from cm_agents.servicenow.client import ServiceNowClient, ServiceNowError
 
 from e2e.data.history import Ledger
 from e2e.errors import WorldError
+from e2e.retire import delete_owned
 from e2e.settings import Settings
 
 # Read roles proved necessary for the authority to re-read its evidence.
@@ -117,8 +118,13 @@ def delete_service_users(
         )
         for row in rows:
             sys_id = str(row.get("sys_id") or "")
-            _delete_where(admin, ledger, "sys_user_grmember", f"user={sys_id}", "membership")
-            _delete_where(admin, ledger, "sys_user_has_role", f"user={sys_id}", "role grant")
+            parent = ("sys_user", sys_id, ("user",))
+            _delete_where(
+                admin, ledger, "sys_user_grmember", f"user={sys_id}", "membership", parent=parent
+            )
+            _delete_where(
+                admin, ledger, "sys_user_has_role", f"user={sys_id}", "role grant", parent=parent
+            )
             ledger.delete("sys_user", sys_id, label)
             _delete(admin, "sys_user", sys_id)
         left = admin.get_table(
@@ -224,13 +230,13 @@ def _retain_groups(admin: ServiceNowClient, user_id: str, names: tuple[str, ...]
         if group_id in wanted:
             continue
         member_id = str(row.get("sys_id") or "")
-        try:
-            admin.delete_record("sys_user_grmember", member_id)
-        except ServiceNowError as exc:
-            if exc.status_code == 404:
-                continue
-            code = exc.status_code if exc.status_code is not None else "none"
-            raise AccountError(f"membership remove failed HTTP {code}") from None
+        delete_owned(
+            admin,
+            "sys_user_grmember",
+            [member_id],
+            parent=("sys_user", user_id, ("user",)),
+            ignore_forbidden=True,
+        )
 
 
 def _reference(value: object) -> str:
@@ -312,18 +318,21 @@ def _delete_where(
     table: str,
     query: str,
     name: str,
+    *,
+    parent: tuple[str, str, tuple[str, ...]] | None = None,
 ) -> None:
     rows = admin.get_records(table, query=query, fields=["sys_id"], page_size=50, max_records=200)
     for row in rows:
         sys_id = str(row.get("sys_id") or "")
         ledger.delete(table, sys_id, name)
-        _delete(admin, table, sys_id)
+        _delete(admin, table, sys_id, parent=parent)
 
 
-def _delete(admin: ServiceNowClient, table: str, sys_id: str) -> None:
-    if len(sys_id) != 32:
-        return
-    try:
-        admin.delete_record(table, sys_id)
-    except ServiceNowError:
-        return
+def _delete(
+    admin: ServiceNowClient,
+    table: str,
+    sys_id: str,
+    *,
+    parent: tuple[str, str, tuple[str, ...]] | None = None,
+) -> None:
+    delete_owned(admin, table, [sys_id], parent=parent, ignore_forbidden=True)

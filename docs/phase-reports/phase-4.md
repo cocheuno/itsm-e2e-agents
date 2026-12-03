@@ -1,6 +1,74 @@
 # Phase 4
 
-The fallback is in place. Roles are unchanged, known errors stay in the out-of-box Known Error base, and the endpoint still requires `problem_coordinator`. Every scenario that creates a change audits the forbidden fields before delete. The gate from E08 passed. One E08 attempt and one E02 attempt were repeated, as recorded below. Nothing was pushed.
+This review is not a pass. One process ran the gate from E02. E02, E04, E06, E08, E09, and E11 each passed twice. S01 closed its standard change and then failed in cleanup. That scenario was not run again. The sibling suites were not started. Nothing was pushed.
+
+The earlier fallback is still in place. Roles are unchanged, known errors stay in the out-of-box Known Error base, and the endpoint still requires `problem_coordinator`. Every scenario that creates a change audits the forbidden fields before delete. The gate from E08 passed. One E08 attempt and one E02 attempt were repeated, as recorded below.
+
+## This review
+
+The plan check, the note author, the proposal prompt, the closed-list reply, the delete helper, and the fault injection are in this repository. `ChangeManagementAgent` was not edited. Architecture §5.3 now says criterion 2 is the catalog entry for this case's mechanism and CI class, and that the only fault injection is `conflicts`, which can only make the outcome more conservative.
+
+### Plan check
+
+`plans_result` passes only when the change's three plan fields equal a catalog row for the mechanism on the problem confirmation and the CI class of the change's CI. Both are read from ServiceNow. An empty mechanism or class is unreadable. A row for a different mechanism or class fails. `log_rotation_stopped` with `cmdb_ci_appl` has two catalog rows, and either row of that pair passes. The live negative, in this same process, copied the `checkout_saturation` plans onto a `log_rotation_stopped` change for `syn-store-checkout`. It printed `plan negative outcome=reject reason=catalog_plans`.
+
+### Who wrote the evidence
+
+For every journal row the authority uses, `sys_created_by` has to be the expected user. `Decision confirmed. Mechanism ...` counts only from the problem user. `[agent:risk] scored:` and `simulated now` count only from the change user. The same text from another user is ignored. A confirmation from anyone else fails `linked_problem`. A risk note or a clock note from anyone else leaves `plan_quality` or the clock unreadable. A missing journal is unreadable.
+
+This build does not copy an incident's short description, description, or work notes onto the problem or the change. The one problem work note that names an incident is `E2E-HISTORY` plus the incident number and the correlation id, written by the problem user. That is its own journal entry. It does not match the decision line, the risk prefix, or the clock line, so the authority does not accept it as any of those. Incident prose in the same journal entry as a decision line makes `accepted_confirmation` return empty, and `linked_problem` fails. The unit example is `LOGS[0]` alone and the same prose on the decision entry. A separate history entry does not erase a real confirmation.
+
+### Model proposal
+
+The prompt lists each closed-list mechanism with a one-line description. It does not include the signal-(a) clue phrases, the signal letters, or phrase-hit counts. The reply is a JSON schema constrained to those ids plus `none`. Code accepts only that. An invalid reply is retried once, and both attempts are written to the audit log. A second invalid reply holds `rca_unconfirmed`. An HTTP failure is raised and is not retried. A 200 body that is not usable JSON is an invalid reply and is retried once. `none` is valid and is not retried. This gate's replies were all a closed-list id or `none`, so the live retry was not used.
+
+E02 proposed `log_rotation_stopped` for `syn-store-checkout` on both runs. That is the confirmed mechanism. Both runs closed a normal change `successful`. The authority user approved. Other approval rows were not required.
+
+The decoy, E06 D08 on `syn-pay-recon`, proposed `none` on both runs. Signals were `a=- b=- c=- d=False`. Both held `rca_unconfirmed` at problem state 101, with no known error and no change. Problems `PRB0040124` and `PRB0040126`.
+
+The disagreeing cluster, E11 C11 on `syn-store-catalog`, proposed `worker_not_restarted` on both runs. Signals were `a=worker_not_restarted b=weekend_batch_lock c=- d=True`. The cluster record's mechanism is `worker_not_restarted`. The Saturday job on that CI implies `weekend_batch_lock`, so the signals do not agree. The recorded hold for C11 is `rca_unconfirmed`. Both runs held there at state 101, with no known error and no change. Problems `PRB0040132` and `PRB0040133`.
+
+The no-catalog cluster, E06 C06 on `syn-pay-fraud`, proposed `cache_not_cleared` three times in each run. `case catalog=none` each time. The known error was published and no change was opened. Run 1 was problem `PRB0040125`, article `KB0010057`. Run 2 was problem `PRB0040127`, article `KB0010058`. `audit changes=0` on both E06 runs and both E11 runs.
+
+### NameError
+
+The earlier in-process E02 failure was `name 'Any' is not defined` inside the change graph. The adapter at that time printed the type and dropped the traceback. A scan of `ChangeManagementAgent` found no runtime use of the name `Any` outside annotations, and every module that names `Any` imports it from `typing`. `bind_change_repo` does not touch that name. This gate ran E02 first. Both runs entered the graph and closed. Later `start_change` calls in E04, E08, E09, and S01 also entered the graph. The order-dependent failure did not return, so there is still no frame to name a line. `failure_line` now keeps the type, a short message, and the last eight frames, with each path cut to its last three parts, and the caller raises `WorldError("change graph failed")` from the original exception. No file in `ChangeManagementAgent` was edited. If a later frame is `get_type_hints` on `ChangeState`, the change to make there is to keep `Any` in `cm_agents.graphs.state` at runtime, or to drop `from __future__ import annotations` on that class so the annotation cannot lose the name. That edit was not made.
+
+### Deletes and the two categories
+
+Every delete in this repository goes through `delete_owned`. The caller passes sys_ids. The helper reads each row again and refuses unless the row carries `e2e-`, `syn-e2e`, `syne2e`, or `u_syn_e2e`, its sys_id is in a manifest, or its `correlation_id` is exactly `SYN-S01-` plus 8 hex digits. That last form is this build's S01 thread. Text in another field that mentions the thread is not enough, and `SYN-PROBE` is not enough. A child with no marker of its own is deleted only when the parent was read again, the parent is owned, and the child points at that parent. `CheckingClient.delete_record` raises `delete must use delete_owned` before any HTTP delete. A query field is confirmed in `sys_dictionary` for that table, including ancestors, and a missing field fails. The practice users get HTTP 403 on `sys_dictionary`, so the admin loads it once per process. The load is keyset pagination on `sys_id`. A page that does not advance fails the load. The change graph's own client is not wrapped.
+
+The first launch of this gate died in `doctor`, before any scenario, because `^ORDERBYDESC` was parsed as `^OR`. That is not a scenario result. The parser now treats `^ORDERBY` as an order term. The gate was started once more. That second process is the result in this section. It loaded `dictionary tables=6584 columns=170440 source_tables=6584 source_columns=151436`.
+
+`How To` (`98e877cbff0221009b20ffffffffff6b`) and `Service Design Package` (`bfc25ba393a4320028517a75e57ffbe9`) were compared with their delete payloads. The content fields are `active`, `full_category`, `label`, `parent_id`, `parent_table`, and `value`. Both printed `content_fields=6 differed=0 restored_fields=0`. No `kb_knowledge` row and no child category referenced either id, so no reference was restored and none was overwritten. The payload's `sys_translated_text` action is `delete_multiple` and does not include the old field values, so those translation rows cannot be rebuilt from the payload. The live count of translations for those ids was 0.
+
+S01's cleanup still called `ChangeManagementAgent`'s `_delete_one` and `_delete_change_children`. Those call `delete_record` on the client. The checking client refused, which is the line `delete must use delete_owned`. The change repository's S01 test had already passed: `CHG0047288`, thread `SYN-S01-eed18074`, type standard, state 3, close code successful, start `2026-11-08 03:00:00`. `s01_gate.main()` then returned 1. After-counts were not printed. The scenario was not run again. The cleanup in this repository now calls `delete_owned_change` and `delete_owned`. After the gate, that helper removed the leftover thread. The audit on that change was `changes=1 forbidden=none`. A following read was HTTP 404, with change tasks, `task_ci`, conflicts, and incidents left at 0.
+
+### Fault injection
+
+`evaluate` takes `fault_injection`. The only value that changes a result is `conflicts`, and only a scenario policy overlay can set it. E09 sets that overlay. It forces the conflict criterion unreadable, which can only hold. `pass`, `approve`, and an empty string do not force a pass. Each of the eight criteria returns unreadable when its own evidence is missing, and the outcome is then hold `criterion_unreadable`. Both E09 runs held there. The changes stayed Assess, state `-4`, close empty, `created_by` the change user. Approval rows stayed `requested`. Run 1 was `PRB0040130`, `KB0010061`, `CHG0047286`. Run 2 was `PRB0040131`, `KB0010062`, `CHG0047287`. `audit changes=1` and the counts returned to the seed. Scenario cleanup had already removed those two changes before S01.
+
+### Gate
+
+Doctor was ok. Pins matched. Email was off. `glide.war=glide-australia-02-11-2026__patch7-09-17-2026_10-06-2026_0905.zip`. `problem.ke_associated` had none since `2026-11-30 17:00:04`. Change seed incidents were `match=164 of 164 new=6`. No shared-instance writes in the last 60 minutes. Authority read `failed=none`. Authority edits and creates were HTTP 403, and the Change API create was HTTP 400. Roles stayed `sn_change_read`, `sn_incident_read`, `sn_problem_read`, `audit_viewer`.
+
+E02 run 1: `PRB0040120`, `KB0010053`, `CHG0047280`, normal, state 3, close successful, problem state 107. Signals matched the backtest. Window `2026-11-08 03:00:00` to `2026-11-08 05:00:00`. `audit changes=1 forbidden=none`. Counts returned to 101, 1, 1, 0.
+
+E02 run 2: `PRB0040121`, `KB0010054`, `CHG0047281`, the same outcome. `audit changes=1`.
+
+E04 run 1: proposed `worker_not_restarted` on `syn-stg-lx-001`. `PRB0040122`, `KB0010055`, `CHG0047282`, standard, state 3, close successful, approvals 0. `audit changes=1`.
+
+E04 run 2: `PRB0040123`, `KB0010056`, `CHG0047283`, the same outcome. `audit changes=1`.
+
+E08 run 1: `PRB0040128`, `KB0010059`, `CHG0047284`, normal, state 3, close successful, `created_by` the change user. The authority user approved. Negative probes stayed `requested`: change HTTP 403, incident HTTP 404, problem HTTP 200. `audit changes=1`.
+
+E08 run 2: `PRB0040129`, `KB0010060`, `CHG0047285`, the same outcome. `audit changes=1`.
+
+E06 and E11 are in the proposal section. E09 is in the fault section. Each of those returned the seed counts. S01 is the stop, above. Pytest reported `1 failed in 1699.62s`.
+
+### Tests
+
+`ruff check e2e tests` passed. `pytest -q` was 117 passed in 38.40s. That run is the unit suite only. The live gate is the S01 failure above. The three sibling offline suites were not run. `ChangeManagementAgent`, `pm-agent-e2e`, and `itscm-451z-agent` were not edited.
 
 ## Roles
 

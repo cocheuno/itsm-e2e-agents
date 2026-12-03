@@ -15,6 +15,7 @@ from cm_agents.servicenow.client import ServiceNowError
 from e2e.adapters.incident import ref
 from e2e.errors import WorldError
 from e2e.instance import http_failure, open_client
+from e2e.retire import delete_owned
 from e2e.seed import STAGE, _correlation_entry, _set_coalesce, import_opened_incident
 from e2e.settings import Settings
 from e2e.simulator.registry import delivered, note, row_for
@@ -104,7 +105,7 @@ def delete_staging(settings: Settings, correlations: list[str]) -> None:
                 sys_id = str(row.get("sys_id") or "")
                 if len(sys_id) != 32:
                     continue
-                admin.delete_record(STAGE, sys_id)
+                delete_owned(admin, STAGE, [sys_id])
 
 
 def _opened(admin, correlation: str) -> str:

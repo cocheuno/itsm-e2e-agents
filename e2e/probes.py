@@ -13,6 +13,7 @@ from e2e.data.ground_truth import problem_key
 from e2e.errors import WorldError
 from e2e.instance import http_failure, open_client
 from e2e.paths import repo_root
+from e2e.retire import delete_owned
 from e2e.settings import Settings
 
 PROBE = "E2E-PROBE"
@@ -303,20 +304,26 @@ def _e01(admin: ServiceNowClient) -> str:
 
 
 def _delete_change(admin: ServiceNowClient, change_id: str) -> None:
-    for table, query in (
-        ("sysapproval_approver", f"sysapproval={change_id}"),
-        ("sysapproval_group", f"parent={change_id}"),
-        ("change_task", f"change_request={change_id}^ORparent={change_id}"),
-        ("task_ci", f"task={change_id}"),
-    ):
+    children = (
+        ("sysapproval_approver", f"sysapproval={change_id}", ("sysapproval",)),
+        ("sysapproval_group", f"parent={change_id}", ("parent",)),
+        (
+            "change_task",
+            f"change_request={change_id}^ORparent={change_id}",
+            ("change_request", "parent"),
+        ),
+        ("task_ci", f"task={change_id}", ("task",)),
+    )
+    for table, query, fields in children:
         rows = admin.get_table(table, query=query, fields=["sys_id"], limit=40)
         for row in rows:
-            _delete_id(admin, table, str(row.get("sys_id") or ""))
-    try:
-        admin.delete_record("change_request", change_id)
-    except ServiceNowError as exc:
-        code = exc.status_code if exc.status_code is not None else "none"
-        raise WorldError(f"probe change delete failed HTTP {code}") from None
+            _delete_id(
+                admin,
+                table,
+                str(row.get("sys_id") or ""),
+                parent=("change_request", change_id, fields),
+            )
+    _delete_id(admin, "change_request", change_id)
     left = admin.get_table(
         "change_request",
         query=f"sys_id={change_id}",
@@ -329,8 +336,8 @@ def _delete_change(admin: ServiceNowClient, change_id: str) -> None:
 
 def _delete_incident(admin: ServiceNowClient, incident_id: str) -> bool:
     try:
-        admin.delete_record("incident", incident_id)
-    except ServiceNowError:
+        delete_owned(admin, "incident", [incident_id])
+    except (ServiceNowError, WorldError):
         return False
     left = admin.get_table(
         "incident",
@@ -507,7 +514,12 @@ def prove_authority_reads(settings: Settings) -> list[str]:
                     print(f"authority role kept {role_name}")
                     continue
                 if was_new:
-                    _delete_id(admin, "sys_user_has_role", grant_id)
+                    _delete_id(
+                        admin,
+                        "sys_user_has_role",
+                        grant_id,
+                        parent=("sys_user", user_id, ("user",)),
+                    )
                 print(f"authority role revoked {role_name}")
             if failed:
                 raise WorldError("authority reads still failed " + ",".join(failed))
@@ -1005,15 +1017,11 @@ def _expect_change_api_refused(
     raise WorldError("authority create change api status=200")
 
 
-def _delete_id(admin: ServiceNowClient, table: str, sys_id: str) -> None:
-    if len(sys_id) != 32:
-        return
-    try:
-        admin.delete_record(table, sys_id)
-    except ServiceNowError as exc:
-        if exc.status_code in {403, 404}:
-            if exc.status_code == 403:
-                raise WorldError(f"probe delete {table} failed HTTP 403") from None
-            return
-        code = exc.status_code if exc.status_code is not None else "none"
-        raise WorldError(f"probe delete {table} failed HTTP {code}") from None
+def _delete_id(
+    admin: ServiceNowClient,
+    table: str,
+    sys_id: str,
+    *,
+    parent: tuple[str, str, tuple[str, ...]] | None = None,
+) -> None:
+    delete_owned(admin, table, [sys_id], parent=parent)

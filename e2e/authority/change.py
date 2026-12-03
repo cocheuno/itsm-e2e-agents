@@ -6,6 +6,15 @@ That note is code, in the form ``[agent:risk] scored:`` followed by
 contains ``plan_quality_failed_check`` with ``0 checklist items failed`` and
 every factor name is present. A missing note or a missing factor is unreadable,
 so the criterion holds.
+
+A journal value counts only when ``sys_created_by`` is the user who was supposed
+to write it. The confirmation must be the problem user. The risk note and the
+simulated-now note must be the change user. The same text from anyone else is
+ignored.
+
+``fault_injection`` is set only from a scenario policy overlay. The only value
+that changes a criterion is ``conflicts``, and it marks the conflict check
+unreadable. That can only hold the case. It cannot turn a failure into a pass.
 """
 
 from __future__ import annotations
@@ -28,9 +37,8 @@ from e2e.authority.reasons import (
     EMERGENCY_NOT_DELEGATED,
     HIGH_RISK_NOT_DELEGATED,
 )
-from e2e.authority.root_cause import mechanism_from_note
-from e2e.data.catalog import entries
-from e2e.data.world import PHRASES
+from e2e.authority.root_cause import accepted_confirmation
+from e2e.data.catalog import for_mechanism_class
 from e2e.errors import WorldError
 from e2e.evidence import DecisionWorld, decision_world
 from e2e.instance import http_failure
@@ -69,22 +77,61 @@ class AuthorityDecision:
     comment: str
 
 
-def plans_result(stored: dict[str, Any], catalog_rows: list[dict[str, Any]]) -> str:
-    """pass when the three plan fields equal one catalog entry. Anything else fails."""
-    for row in catalog_rows:
+def plans_result(stored: dict[str, Any], *, mechanism: str, ci_class: str) -> str:
+    """pass only when the three plans equal an entry for this mechanism and CI class.
+
+    An empty mechanism or class is unreadable. A readable pair that does not
+    match that entry fails, including a plan copied from a different entry.
+    Two catalog rows share one mechanism and class when the CI names differ.
+    Either of those rows is the entry for that pair.
+    """
+    if not mechanism or not ci_class:
+        return "unreadable"
+    rows = for_mechanism_class(mechanism, ci_class)
+    if not rows:
+        return "fail"
+    for row in rows:
         if all(str(stored.get(field) or "") == str(row.get(field) or "") for field in PLAN_FIELDS):
             return "pass"
     return "fail"
 
 
-def problem_result(problem: dict[str, Any] | None, journal: str) -> str:
-    """A missing problem, or a cause that was not confirmed, is not approved."""
-    if not problem:
+def problem_result(
+    problem: dict[str, Any] | None,
+    notes: list[tuple[str, str]],
+    *,
+    problem_user: str,
+) -> str:
+    """A missing problem, or a cause the problem user did not confirm, fails."""
+    if not problem or not problem_user:
         return "fail"
-    mechanism = mechanism_from_note(journal)
-    if mechanism in PHRASES:
-        return "pass"
+    for author, text in notes:
+        if author != problem_user:
+            continue
+        if accepted_confirmation(text):
+            return "pass"
     return "fail"
+
+
+def confirmed_mechanism(notes: list[tuple[str, str]] | None, problem_user: str) -> str:
+    """The one mechanism the problem user confirmed. Empty when it is not unique."""
+    if not notes or not problem_user:
+        return ""
+    found: list[str] = []
+    for author, text in notes:
+        if author != problem_user:
+            continue
+        mechanism = accepted_confirmation(text)
+        if mechanism and mechanism not in found:
+            found.append(mechanism)
+    if len(found) == 1:
+        return found[0]
+    return ""
+
+
+def forced_unreadable(fault_injection: str) -> bool:
+    """True only for the conflict injection. No other value forces a pass."""
+    return fault_injection == "conflicts"
 
 
 def checklist_result(lines: list[str]) -> str:
@@ -121,9 +168,16 @@ def evaluate(
     change_id: str,
     *,
     authority_user: str,
-    unreadable: str = "",
+    problem_user: str,
+    change_user: str,
+    fault_injection: str = "",
 ) -> AuthorityDecision:
-    """Read the change and decide. This does not write the approval row."""
+    """Read the change and decide. This does not write the approval row.
+
+    ``fault_injection`` comes from the scenario overlay. Only ``conflicts``
+    is honored, and it makes the conflict criterion unreadable. A missing or
+    unreadable criterion holds. The injection cannot approve.
+    """
     change = _change(client, change_id)
     require_thread_id(str(change.get("correlation_id") or ""))
     held = delegation_hold(str(change.get("type") or ""), str(change.get("risk") or ""))
@@ -132,17 +186,24 @@ def evaluate(
     world = decision_world(client)
     journal = _notes(client, "change_request", change_id)
     problem, problem_notes = _problem(client, change_id)
+    change_lines = _authored(journal, change_user)
+    ci_name = world.id_to_name.get(ref(change.get("cmdb_ci")), "")
+    ci_class = str(world.ci_index.get(ci_name, {}).get("ci_class") or "")
+    mechanism = confirmed_mechanism(problem_notes, problem_user)
     rows = (
-        ("linked_problem", _linked(problem, problem_notes)),
-        ("catalog_plans", plans_result(change, list(entries()))),
+        ("linked_problem", _linked(problem, problem_notes, problem_user)),
+        ("catalog_plans", plans_result(change, mechanism=mechanism, ci_class=ci_class)),
         ("risk_impact", _risk_impact(change)),
-        ("plan_quality", "unreadable" if journal is None else checklist_result(journal)),
-        ("conflict_freeze_lead", _window(client, change, journal, world, unreadable)),
+        ("plan_quality", "unreadable" if change_lines is None else checklist_result(change_lines)),
+        (
+            "conflict_freeze_lead",
+            _window(client, change, change_lines, world, fault_injection),
+        ),
         ("open_priority", "unreadable"),
         ("autonomy_limits", "unreadable"),
         ("kill_switch_breaker", "unreadable"),
     )
-    ledger = _ledger(client, world, change, authority_user, journal)
+    ledger = _ledger(client, world, change, authority_user, change_lines)
     results = list(rows)
     results[5] = ("open_priority", _priority(ledger))
     results[6] = ("autonomy_limits", _caps(ledger, str(change.get("risk") or "")))
@@ -195,10 +256,14 @@ def _comment(outcome: str, results: tuple[tuple[str, str], ...] | list[tuple[str
     return "\n".join(lines)
 
 
-def _linked(problem: dict[str, Any] | None, notes: list[str] | None) -> str:
+def _linked(
+    problem: dict[str, Any] | None,
+    notes: list[tuple[str, str]] | None,
+    problem_user: str,
+) -> str:
     if notes is None:
         return "unreadable"
-    return problem_result(problem, "\n".join(notes))
+    return problem_result(problem, notes, problem_user=problem_user)
 
 
 def _risk_impact(change: dict[str, Any]) -> str:
@@ -218,9 +283,10 @@ def _window(
     change: dict[str, Any],
     journal: list[str] | None,
     world: DecisionWorld,
-    unreadable: str,
+    fault_injection: str,
 ) -> str:
-    if unreadable == "conflicts" or journal is None:
+    # The injection is applied before the conflict read. It cannot return pass.
+    if forced_unreadable(fault_injection) or journal is None:
         return "unreadable"
     change_id = str(change.get("sys_id") or "")
     try:
@@ -340,7 +406,9 @@ def _change(client: Any, change_id: str) -> dict[str, Any]:
         raise http_failure("change read", exc) from None
 
 
-def _problem(client: Any, change_id: str) -> tuple[dict[str, Any] | None, list[str] | None]:
+def _problem(
+    client: Any, change_id: str
+) -> tuple[dict[str, Any] | None, list[tuple[str, str]] | None]:
     try:
         rows = client.get_table(
             "problem",
@@ -360,17 +428,26 @@ def _problem(client: Any, change_id: str) -> tuple[dict[str, Any] | None, list[s
     return rows[0], notes
 
 
-def _notes(client: Any, table: str, record_id: str) -> list[str] | None:
+def _notes(client: Any, table: str, record_id: str) -> list[tuple[str, str]] | None:
     try:
         rows = client.get_table(
             "sys_journal_field",
             query=f"name={table}^element=work_notes^element_id={record_id}",
-            fields=["value"],
+            fields=["value", "sys_created_by"],
             limit=80,
         )
     except ServiceNowError:
         return None
-    return [str(row.get("value") or "") for row in rows]
+    return [(str(row.get("sys_created_by") or ""), str(row.get("value") or "")) for row in rows]
+
+
+def _authored(notes: list[tuple[str, str]] | None, user: str) -> list[str] | None:
+    """Work-note text written by ``user``. A failed read stays unreadable."""
+    if notes is None:
+        return None
+    if not user:
+        return []
+    return [text for author, text in notes if author == user]
 
 
 def _requested(client: Any, change_id: str, user_id: str) -> list[dict[str, Any]]:

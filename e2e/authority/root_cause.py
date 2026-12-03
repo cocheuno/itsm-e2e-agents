@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from e2e.authority.reasons import RCA_UNCONFIRMED, hold_line
 from e2e.data.world import CI_SPECIFIC, PHRASES
+
+_DECISION = re.compile(r"^Decision confirmed\. Mechanism ([a-z0-9_]+)\.$")
+_SIGNAL = re.compile(r"^Signal [abcd]: \S.*\.$")
+_FIRED = re.compile(r"^Fired: .+\.$")
 
 
 def confirmed(proposed: str, signal: dict[str, Any]) -> bool:
@@ -53,3 +58,30 @@ def mechanism_from_note(text: str) -> str:
         if line.startswith(prefix):
             return line[len(prefix) :].strip().rstrip(".")
     return ""
+
+
+def accepted_confirmation(text: str) -> str:
+    """Mechanism id when this one journal entry is a confirmation. Otherwise empty.
+
+    The entry may contain the decision line and the signal lines this build writes.
+    Any other line, including incident prose in the same entry, rejects the entry.
+    A history line is its own entry and does not erase a separate confirmation.
+    """
+    mechanism = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        found = _DECISION.fullmatch(line)
+        if found:
+            if mechanism:
+                return ""
+            candidate = found.group(1)
+            if candidate not in PHRASES:
+                return ""
+            mechanism = candidate
+            continue
+        if _SIGNAL.fullmatch(line) or _FIRED.fullmatch(line):
+            continue
+        return ""
+    return mechanism

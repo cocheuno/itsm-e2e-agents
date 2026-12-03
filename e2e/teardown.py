@@ -10,6 +10,7 @@ from e2e.data.history import Ledger
 from e2e.errors import WorldError
 from e2e.instance import http_failure, open_client
 from e2e.paths import manifest_path
+from e2e.retire import delete_owned
 from e2e.scenario_records import THREAD_ID, delete_scenario_threads
 from e2e.settings import Settings
 from e2e.state_api import endpoint_counts, remove
@@ -243,17 +244,7 @@ def _delete_query(
 
 
 def _delete_id(admin: ServiceNowClient, table: str, sys_id: str, *, strict: bool) -> None:
-    if len(sys_id) != 32:
-        return
-    try:
-        admin.delete_record(table, sys_id)
-    except ServiceNowError as exc:
-        if not strict and exc.status_code in {403, 404}:
-            return
-        if exc.status_code == 404:
-            return
-        code = exc.status_code if exc.status_code is not None else "none"
-        raise WorldError(f"delete {table} failed HTTP {code}") from None
+    delete_owned(admin, table, [sys_id], ignore_forbidden=not strict)
 
 
 def _users_gone(admin: ServiceNowClient, settings: Settings) -> None:

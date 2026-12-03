@@ -30,6 +30,7 @@ from cm_agents.servicenow.client import ServiceNowClient, ServiceNowError
 from e2e.cli import configure_logging
 from e2e.errors import WorldError
 from e2e.instance import http_failure, open_client
+from e2e.retire import delete_owned
 from e2e.settings import load_settings
 
 STAGE = "u_syn_e2e_audit_restore"
@@ -529,16 +530,7 @@ def _delete(
     *,
     strict: bool = True,
 ) -> None:
-    if len(sys_id) != 32:
-        return
-    try:
-        client.delete_record(table, sys_id)
-    except ServiceNowError as exc:
-        if not strict and exc.status_code in {403, 404}:
-            return
-        if exc.status_code == 404:
-            return
-        raise http_failure(f"delete {table}", exc) from None
+    delete_owned(client, table, [sys_id], ignore_forbidden=not strict)
 
 
 def _post_one(

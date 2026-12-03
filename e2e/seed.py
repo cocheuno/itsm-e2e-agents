@@ -29,6 +29,7 @@ from e2e.errors import WorldError
 from e2e.guard import assert_run_quiet, e2e_incident_ids, latest_incident_stamp
 from e2e.instance import http_failure, open_client
 from e2e.paths import manifest_path
+from e2e.retire import delete_owned
 from e2e.settings import Settings
 from e2e.state_api import install, operations_for, post_operation
 
@@ -1309,12 +1310,7 @@ def _delete_where(admin: ServiceNowClient, table: str, query: str) -> None:
 
 
 def _delete_quiet(admin: ServiceNowClient, table: str, sys_id: str) -> None:
-    if len(sys_id) != 32:
-        return
-    try:
-        admin.delete_record(table, sys_id)
-    except ServiceNowError:
-        return
+    delete_owned(admin, table, [sys_id], ignore_forbidden=True)
 
 
 def _truthy(value: object) -> bool:

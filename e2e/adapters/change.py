@@ -13,6 +13,7 @@ import os
 import re
 import sqlite3
 import time
+import traceback
 from collections.abc import Callable
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -134,7 +135,7 @@ def run_change(
     proposed_end: str,
     requested_at: str,
     clock: str,
-    unreadable: str = "",
+    fault_injection: str = "",
     before_decision: Callable[[Any, str], None] | None = None,
 ) -> dict[str, Any]:
     """Run one change. Standard is pre-authorized. The authority decides a normal change."""
@@ -218,7 +219,9 @@ def run_change(
             catalog,
             clock,
             settings.sn_authority_user,
-            unreadable,
+            settings.sn_problem_user,
+            settings.sn_agent_user,
+            fault_injection,
             before_decision,
         )
 
@@ -275,14 +278,25 @@ def _forget_sim(path: Path, thread_id: str) -> None:
     path.write_text(json.dumps(state), encoding="utf-8")
 
 
+def failure_line(exc: BaseException) -> str:
+    """Type, a short message, and the last frames. Paths are cut to the last parts."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    shown = []
+    for frame in frames[-8:]:
+        parts = Path(frame.filename).parts[-3:]
+        shown.append(f"{'/'.join(parts)}:{frame.lineno} {frame.name}")
+    tail = " frames=" + " | ".join(shown) if shown else ""
+    return f"type={type(exc).__name__} {safe_detail(exc)}{tail}"
+
+
 def _graph_call(fn: Any, *args: Any) -> dict[str, str]:
     buffer = io.StringIO()
     try:
         with redirect_stdout(buffer):
             code = fn(*args)
     except Exception as exc:
-        print(f"change graph status=none type={type(exc).__name__} {safe_detail(exc)}")
-        raise WorldError("change graph failed") from None
+        print(f"change graph status=none {failure_line(exc)}")
+        raise WorldError("change graph failed") from exc
     parsed = {"interrupt": "", "step": "", "state": "", "change": ""}
     for line in buffer.getvalue().splitlines():
         for key in parsed:
@@ -368,7 +382,9 @@ def _drive(
     catalog: FixCatalogEntry,
     clock: str,
     authority_user: str,
-    unreadable: str,
+    problem_user: str,
+    change_user: str,
+    fault_injection: str,
     before_decision: Callable[[Any, str], None] | None,
 ) -> dict[str, Any]:
     """Approve each requested step, then apply go/no-go. One counter bounds reschedules."""
@@ -385,7 +401,16 @@ def _drive(
             if before_decision is not None and not probed:
                 before_decision(agent, change_id)
                 probed = True
-            _decide(authority, writer, change_id, problem_id, authority_user, unreadable)
+            _decide(
+                authority,
+                writer,
+                change_id,
+                problem_id,
+                authority_user,
+                problem_user,
+                change_user,
+                fault_injection,
+            )
             _wait_state(agent, authority, change_id, until, authority_user)
             status = _graph_call(resume_change, graph_settings, thread_id, AUTH_RESUME)
             _repin(clock)
@@ -420,13 +445,17 @@ def _decide(
     change_id: str,
     problem_id: str,
     authority_user: str,
-    unreadable: str,
+    problem_user: str,
+    change_user: str,
+    fault_injection: str,
 ) -> None:
     decision = decide_change(
         authority,
         change_id,
         authority_user=authority_user,
-        unreadable=unreadable,
+        problem_user=problem_user,
+        change_user=change_user,
+        fault_injection=fault_injection,
     )
     if decision.outcome == "hold":
         _hold(writer, problem_id, decision.reason, decision.comment)

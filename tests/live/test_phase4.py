@@ -34,9 +34,20 @@ def test_phase4_gate() -> None:
         raise WorldError("doctor warned before the role probe")
     roles = prove_authority_reads(settings)
     print(f"authority roles={','.join(roles) if roles else 'none'}")
+    from tests.live.category_restore import verify_categories
+    from tests.live.plan_reject import reject_other_plan
+
+    verify_categories(settings)
+    reject_other_plan(settings)
     for name in _ORDER:
+        print(f"GATE {name} 1", flush=True)
         assert run_scenarios(settings, name) == 0
+        print(f"GATE {name} 1 done", flush=True)
+        print(f"GATE {name} 2", flush=True)
         assert run_scenarios(settings, name) == 0
+        print(f"GATE {name} 2 done", flush=True)
+    print("GATE S01", flush=True)
     from tests.live import s01_gate
 
     assert s01_gate.main() == 0
+    print("GATE S01 done", flush=True)

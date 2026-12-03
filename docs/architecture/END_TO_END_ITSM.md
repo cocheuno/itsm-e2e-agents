@@ -259,7 +259,7 @@ Creating a known-error article requires `itil` on this instance, and `itil` cont
 | # | Criterion | Evidence |
 |---|---|---|
 | 1 | The change is linked to a problem whose root cause was confirmed by the root-cause authority | `problem.rfc`, the confirmation work note |
-| 2 | The three plan fields equal a fix catalog entry, byte for byte | Hash comparison |
+| 2 | The three plan fields equal the catalog entry for the confirmed mechanism and the change's CI class, byte for byte | The problem confirmation and `cmdb_ci.sys_class_name` |
 | 3 | Risk and impact are present, and the tier is within the delegated limit | `change_request.risk`, `impact` |
 | 4 | The plan-quality checklist passed four of four | The risk agent's recorded result |
 | 5 | No blocking conflict, no freeze, lead time met | Conflict API, policy |
@@ -270,6 +270,8 @@ Creating a known-error article requires `itil` on this instance, and `itil` cont
 The LLM writes the approval comment from these results. It cannot change the outcome. Criterion 4 is the only LLM-derived input, and criterion 2 bounds it: the text it judged is catalog text, not anything from an incident.
 
 **Fail closed.** Missing evidence, an unreadable record or an error gives hold, never approve. There is no timeout approval.
+
+A scenario may set `fault_injection` on its policy overlay. The only honored value is `conflicts`, which marks the conflict criterion unreadable before that read. The injection can only make the outcome more conservative. It cannot turn a failed or unreadable criterion into a pass.
 
 ### 5.4 Root-cause authority (replaces Gate 2)
 

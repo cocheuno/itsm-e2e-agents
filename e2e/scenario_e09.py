@@ -38,13 +38,13 @@ def _execute(settings: Settings, threads: list[str], correlations: list[str]) ->
         requested_at=OVERLAY.requested_at,
         clock=str(fifth["opened_at"]),
         requester=OVERLAY.requester,
+        fault_injection="conflicts",
     )
     configure(
         Hooks(
             overlay=overlay,
             base_uri=_base_uri(settings),
             threads=threads,
-            unreadable_criterion="conflicts",
         )
     )
     try:

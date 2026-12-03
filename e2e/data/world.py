@@ -36,6 +36,7 @@ def history_note_line(number: str, correlation_id: str) -> str:
 
 
 # Signal (a). A phrase votes only when it is in more than half the notes.
+# The proposal prompt must not contain these phrases. It uses DESCRIPTIONS.
 PHRASES: dict[str, tuple[str, ...]] = {
     "log_rotation_stopped": ("no rotation", "log directory filled"),
     "stale_feature_flag": ("feature flag", "flag still off"),
@@ -46,6 +47,25 @@ PHRASES: dict[str, tuple[str, ...]] = {
     "weekend_batch_lock": ("weekend batch",),
     "checkout_saturation": ("checkout queue",),
     "archive_growth": ("archive tables", "keeps growing"),
+}
+
+# One plain line per mechanism. None of these strings is a signal (a) phrase.
+DESCRIPTIONS: dict[str, str] = {
+    "log_rotation_stopped": (
+        "Application log files were no longer turned over and used up the disk."
+    ),
+    "stale_feature_flag": (
+        "A product setting was left on an old value after the snapshot should have been reloaded."
+    ),
+    "service_account_key_stale": (
+        "The credential a scheduled job uses to sign in was out of date."
+    ),
+    "worker_not_restarted": "A background process was still running the previous build.",
+    "connection_pool_exhausted": "Database sessions were all in use, so new requests waited.",
+    "cache_not_cleared": "A saved response was served after the data behind it had changed.",
+    "weekend_batch_lock": "A Saturday job kept a lock that blocked catalog updates.",
+    "checkout_saturation": "The web store accepted more buyers than it could finish.",
+    "archive_growth": "Old database rows were retained until storage ran out.",
 }
 
 # Signal (d) supports a CI-specific cause. It does not name a mechanism.
