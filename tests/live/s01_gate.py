@@ -20,6 +20,7 @@ from typing import Any
 THREAD = re.compile(r"SYN-S01-[0-9a-f]{8}")
 OTHER = "SYN-E2E-2026"
 ARTICLE = "[SYN-E2E-20261120-0256-P01]"
+_SEED = {"incidents": 101, "problems": 1, "articles": 1, "changes": 0}
 
 
 def main() -> int:
@@ -44,6 +45,13 @@ def main() -> int:
     with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
         before_counts = snapshot(admin)
     print(f"s01 before {format_counts(before_counts)}")
+    print(
+        "s01 other-project before"
+        f" incidents={before_other[0]} problems={before_other[1]}"
+        f" changes={before_other[2]} articles={before_other[3]}"
+    )
+    if not _seed_counts(before_counts, "before"):
+        return 1
     env = os.environ.copy()
     env["PYTHONPATH"] = str(change)
     env["UV_PROJECT_ENVIRONMENT"] = str(venv)
@@ -84,11 +92,25 @@ def main() -> int:
     if not targets:
         print("s01 passed without a new thread id", file=sys.stderr)
         return 1
-    if after_counts["changes"] != before_counts["changes"]:
-        print("e2e change count changed", file=sys.stderr)
+    if not _seed_counts(after_counts, "after"):
+        return 1
+    if after_counts != before_counts:
+        print("e2e counts changed", file=sys.stderr)
         return 1
     print(f"s01 deleted threads={len(targets)}")
     return 0
+
+
+def _seed_counts(counts: dict[str, Any], label: str) -> bool:
+    bad = [
+        f"{key}={counts.get(key)}"
+        for key, expected in _SEED.items()
+        if counts.get(key) != expected
+    ]
+    if not bad:
+        return True
+    print(f"s01 {label} {' '.join(bad)}", file=sys.stderr)
+    return False
 
 
 def _drop_cm_agents() -> None:
