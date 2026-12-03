@@ -37,7 +37,14 @@ def _execute(settings: Settings, threads: list[str], correlations: list[str]) ->
     base = _base_uri(settings)
     _burst(settings)
     decoy_key = _held(settings, base, "D08", "2026-10-20 23:00:00", "E06 decoy")
-    print_decision(settings, threads, decoy_key, "E06 decoy")
+    print_decision(
+        settings,
+        threads,
+        decoy_key,
+        "E06 decoy",
+        confirmed=False,
+        hold_code=RCA_UNCONFIRMED,
+    )
     _cache(settings, threads, base)
     guard(settings, threads, correlations, stamp_at, "E06")
 

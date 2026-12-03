@@ -7,16 +7,18 @@ mechanism. The authority must reject catalog_plans.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from cm_agents.servicenow.client import ServiceNowError
 
-from e2e.authority.change import evaluate
+from e2e.authority.change import apply, evaluate
 from e2e.authority.root_cause import decision_note
 from e2e.data.catalog import entries
 from e2e.errors import WorldError
 from e2e.instance import http_failure, open_client
 from e2e.retire import delete_owned
+from e2e.scenario_common import print_decision
 from e2e.scenario_records import delete_scenario_threads
 from e2e.settings import Settings
 
@@ -33,11 +35,12 @@ _FACTORS = (
 
 
 def reject_other_plan(settings: Settings) -> None:
-    """Create the negative change, decide it, and delete both rows."""
+    """Create the negative change, reject its approval row, read the comment, and delete."""
     _sweep(settings)
     change_id = ""
     try:
         change_id, _problem_id = _create(settings)
+        _request_approval(settings, change_id)
         with open_client(
             settings, settings.sn_authority_user, settings.sn_authority_password
         ) as authority:
@@ -48,17 +51,55 @@ def reject_other_plan(settings: Settings) -> None:
                 problem_user=settings.sn_problem_user,
                 change_user=settings.sn_agent_user,
             )
-        if decision.outcome != "reject" or decision.reason != "catalog_plans":
-            raise WorldError(
-                "plan negative "
-                f"outcome={decision.outcome} reason={decision.reason or 'empty'} "
-                f"{decision.comment}"
-            )
-        if "catalog_plans: fail" not in decision.comment:
-            raise WorldError("plan negative comment missed catalog_plans")
-        print(f"plan negative outcome={decision.outcome} reason={decision.reason}")
+            if decision.outcome != "reject" or decision.reason != "catalog_plans":
+                raise WorldError(
+                    "plan negative "
+                    f"outcome={decision.outcome} reason={decision.reason or 'empty'}"
+                )
+            if "catalog_plans: fail" not in decision.comment:
+                raise WorldError("plan negative comment missed catalog_plans")
+            apply(authority, change_id, decision, settings.sn_authority_user)
+        print_decision(settings, [THREAD], PROBLEM_KEY, "plan negative")
+        print("plan negative outcome=reject reason=catalog_plans")
     finally:
         _sweep(settings)
+
+
+def _request_approval(settings: Settings, change_id: str) -> None:
+    """Move to Assess so the authority user has one requested row."""
+    with open_client(settings, settings.sn_agent_user, settings.sn_agent_password) as agent:
+        try:
+            agent.request(
+                "PATCH",
+                f"/api/sn_chg_rest/change/normal/{change_id}",
+                json={"state": "-4"},
+            )
+        except ServiceNowError as exc:
+            raise http_failure("plan negative assess", exc) from None
+    with open_client(
+        settings, settings.sn_authority_user, settings.sn_authority_password
+    ) as authority:
+        users = authority.get_table(
+            "sys_user",
+            query=f"user_name={settings.sn_authority_user}",
+            fields=["sys_id"],
+            limit=2,
+        )
+        if len(users) != 1:
+            raise WorldError("plan negative authority user was not readable")
+        user_id = str(users[0].get("sys_id") or "")
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            rows = authority.get_table(
+                "sysapproval_approver",
+                query=f"sysapproval={change_id}^state=requested^approver={user_id}",
+                fields=["sys_id"],
+                limit=5,
+            )
+            if len(rows) == 1:
+                return
+            time.sleep(3)
+    raise WorldError("plan negative approval was not requested")
 
 
 def _create(settings: Settings) -> tuple[str, str]:

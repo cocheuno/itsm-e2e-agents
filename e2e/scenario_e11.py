@@ -60,6 +60,13 @@ def _execute(settings: Settings, threads: list[str], correlations: list[str]) ->
         counts = snapshot(admin)
     if counts["articles"] != 1 or counts["changes"] != 0:
         raise WorldError(f"E11 articles={counts['articles']} changes={counts['changes']}")
-    print_decision(settings, threads, str(result.get("problem_correlation") or ""), "E11")
+    print_decision(
+        settings,
+        threads,
+        str(result.get("problem_correlation") or ""),
+        "E11",
+        confirmed=False,
+        hold_code=RCA_UNCONFIRMED,
+    )
     print(f"E11 hold={RCA_UNCONFIRMED}")
     guard(settings, threads, correlations, stamp_at, "E11")

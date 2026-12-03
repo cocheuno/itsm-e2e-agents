@@ -26,11 +26,67 @@ E08, both runs, after the change was approved: the change user got HTTP 403 and 
 
 ## Scenarios
 
-Problem work notes were read from `sys_journal_field` for lines that start with `Hold ` or `Decision confirmed`, or that contain `outcome:`. Every scenario printed `note: none`. Approval comments were read from `sysapproval_approver.comments`. No row had a comment. `created_by` on every change below is `syn.svc.change_agents`. `audit forbidden=none` on every change that was audited.
+The `comments` column on `sysapproval_approver` is empty, and a problem-user query of `sys_journal_field` returns no rows. The evidence below is the journal read that works. Approval comments are `name=sysapproval_approver^element=comments` on each approved or rejected row, read as the change user. The value is the authority user's write: eight criterion lines and an outcome line. Problem notes and hold lines are `name=problem^element=work_notes`, read as the authority user, with `sys_created_by` the problem user. A go is the change work note, read as the change user. `created_by` on every change below is `syn.svc.change_agents`. `audit forbidden=none` on every change that was audited.
+
+On 2026-12-02 one process ran the plan negative, then E02, E06, E08, E09, and E11 once. Each scenario failed unless ServiceNow returned this evidence. Seed counts were incidents 101, problems 1, articles 1, changes 0 before and after each one.
+
+Approved change E02, CHG0047292, closed successful. Both `syn.svc.change_authority` rows were `approved`, and each comment was:
+
+```
+linked_problem: pass
+catalog_plans: pass
+risk_impact: pass
+plan_quality: pass
+conflict_freeze_lead: pass
+open_priority: pass
+autonomy_limits: pass
+kill_switch_breaker: pass
+outcome: approve
+```
+
+The problem note on PRB0040136, written by `syn.svc.problem_agent`, was:
+
+```
+Decision confirmed. Mechanism log_rotation_stopped.
+Signal a: log_rotation_stopped.
+Signal b: log_rotation_stopped.
+Signal c: log_rotation_stopped.
+Signal d: False.
+Fired: a, b, c.
+```
+
+The go line was `[agent:authorization] go_no_go: go by go_no_go: inside the approved window`.
+
+Rejected change, the plan negative. `syn.svc.change_authority` was `rejected`. The other approval rows were `not_required`. The comment was:
+
+```
+linked_problem: pass
+catalog_plans: fail
+risk_impact: pass
+plan_quality: pass
+conflict_freeze_lead: fail
+open_priority: pass
+autonomy_limits: pass
+kill_switch_breaker: pass
+outcome: reject
+```
+
+Held change E09, CHG0047294, state -4. The problem confirmation was the same four signal lines as E02, with `Fired: a, b, c.` The hold, written by `syn.svc.problem_agent`, was `Hold criterion_unreadable.` All seven approval rows stayed `requested`: `syn.linda.wolfe`, `syn.lindsay.blair`, `syn.svc.change_authority`, `syn.christopher.davis`, `syn.matthew.moore`, `syn.susan.rogers`, `syn.melanie.munoz`. No row was approved or rejected, so none had an approval comment.
+
+Unconfirmed problem E11, PRB0040141. No change and no approval rows. The note, written by `syn.svc.problem_agent`, was:
+
+```
+Hold rca_unconfirmed.
+Signal a: worker_not_restarted.
+Signal b: weekend_batch_lock.
+Signal c: none.
+Signal d: True.
+Fired: a, b, d.
+```
 
 E02 and E08 each read 19 approval rows on both runs. Two rows, both `syn.svc.change_authority`, were `approved`. These 17 were `not_required`: `syn.patricia.miller`, `syn.anthony.gonzalez`, `syn.christopher.davis`, `syn.linda.wolfe`, `syn.susan.rogers`, `syn.melanie.munoz`, `syn.lindsay.blair`, `ron.kettering`, `syn.jeffery.wagner`, `syn.robert.johnson`, `syn.matthew.moore`, `christen.mitchell`, `luke.wilson`, `bernard.laboy`, `syn.debra.gardner`, `howard.johnson`, `Cab Approver`.
 
-E09 read 7 rows on both runs, all `requested`, comments empty: `syn.christopher.davis`, `syn.linda.wolfe`, `syn.susan.rogers`, `syn.melanie.munoz`, `syn.lindsay.blair`, `syn.svc.change_authority`, `syn.matthew.moore`.
+E09 read 7 rows on both runs, all `requested`: `syn.christopher.davis`, `syn.linda.wolfe`, `syn.susan.rogers`, `syn.melanie.munoz`, `syn.lindsay.blair`, `syn.svc.change_authority`, `syn.matthew.moore`. A hold does not write an approval comment. The hold line is on the problem.
 
 | Run | Problem | Article | Change | Read from ServiceNow | Hold |
 |---|---|---|---|---|---|

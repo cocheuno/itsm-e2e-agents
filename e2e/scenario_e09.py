@@ -60,7 +60,14 @@ def _execute(settings: Settings, threads: list[str], correlations: list[str]) ->
     if str(row.get("state") or "") == "107":
         raise WorldError("E09 closed the problem")
     _assert_still_requested(settings, threads)
-    print_decision(settings, threads, key, "E09")
+    print_decision(
+        settings,
+        threads,
+        key,
+        "E09",
+        hold_code=CRITERION_UNREADABLE,
+        rows_stay_requested=True,
+    )
     print(f"E09 hold={CRITERION_UNREADABLE}")
     guard(settings, threads, correlations, stamp_at, "E09")
 

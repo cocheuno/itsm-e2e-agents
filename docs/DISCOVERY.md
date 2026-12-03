@@ -1535,3 +1535,38 @@ The base is still on the instance. Name `E2E-PROBE Known Errors`, `sys_id` `3735
 The access rules are gone. `kb_uc_can_read_mtom`, `kb_uc_cannot_read_mtom`, `kb_uc_can_contribute_mtom`, and `kb_uc_cannot_contribute_mtom` for this base each returned 0. No `user_criteria` row is named with `E2E-PROBE`. The data policy is gone: `sys_data_policy2` with `E2E-PROBE` in the short description returned 0. No category has this base as `parent_id`. The instance has 32 `kb_category` rows in total, and none of them belong to this base.
 
 A query that used the missing `kb_knowledge_base` field returned those 32 rows unfiltered. Delete then removed two shared categories, `How To` (`98e877cbff0221009b20ffffffffff6b`, parent the VPN category) and `Service Design Package` (`bfc25ba393a4320028517a75e57ffbe9`, parent the IT knowledge base). Both were inserted again with those sys_ids. Read-back matched the label, value, parent, and active flag. The category count returned to 32. That insert wrote no `sys_update_xml`. `nameLIKEE2E-PROBE` on `sys_update_xml` is 0.
+
+## Phase 4 decision evidence
+
+Read on 2026-12-02 as the authority user, the change user, and the problem user. Not as admin. The probe used the same write as a scenario: `apply` sets `sysapproval_approver.comments`, and the problem user writes the decision note with `work_notes`. The change was moved to Assess so a requested approval row existed, then rejected for `catalog_plans`. The rows were deleted afterward.
+
+The `comments` column on `sysapproval_approver` is empty for every reader. The authority's comment is one `sys_journal_field` row: `name=sysapproval_approver`, `element=comments`, `element_id` the approval row. `sys_created_by` is the authority user. The value is the eight criterion lines and `outcome:`. The authority user and the change user both read that row. The problem user got zero rows.
+
+`change_request.approval_history` is also empty as a column. Its journal, `name=change_request^element=approval_history`, is readable by the authority user and the change user. One line, `sys_created_by=system`, copies the comment after a preamble (`rejected the task. Approval comments:`). The other lines do not contain the eight criteria. The scenario assertion reads the approval-row comments journal, which is the authority user's own write, and requires the eight results and the outcome line. It does not treat the platform preamble as the comment.
+
+The decision note and every hold line are problem work notes. The column `work_notes` is not the store. The journal is `name=problem^element=work_notes^element_id` the problem. `sys_created_by` is the problem user. The authority user and the change user read it. The problem user's own query returns zero rows, which is why the scenarios printed `note: none`. The readable note from this probe was:
+
+```
+Decision confirmed. Mechanism log_rotation_stopped.
+Signal a: log_rotation_stopped.
+Signal b: log_rotation_stopped.
+Signal c: none.
+Signal d: False.
+Fired: none.
+```
+
+A hold uses the same journal. The line is `Hold {code}.`, written by the problem user. The scenario reads it as the authority user.
+
+A go or no-go is a change work note written by the change graph: `[agent:authorization] go_no_go: {choice} by {by}: {reason}`. The `work_notes` column is empty. The journal is `name=change_request^element=work_notes`. The change user and the authority user can read that journal. The scenario reads it as the change user and requires `choice` `go` and decider `go_no_go`. The probe change was rejected before go. E02 later read this line from that journal: `[agent:authorization] go_no_go: go by go_no_go: inside the approved window`. The rejected comment read back from the approval-row journal was:
+
+```
+linked_problem: pass
+catalog_plans: fail
+risk_impact: pass
+plan_quality: pass
+conflict_freeze_lead: fail
+open_priority: pass
+autonomy_limits: pass
+kill_switch_breaker: pass
+outcome: reject
+```

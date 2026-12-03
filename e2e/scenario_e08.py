@@ -73,7 +73,13 @@ def _execute(settings: Settings, threads: list[str], correlations: list[str]) ->
     _assert_result(result, linked=len(arrivals), history=_history_count())
     _assert_times(settings, arrivals, str(result["problem_correlation"]))
     _assert_authority(settings, threads)
-    print_decision(settings, threads, str(result["problem_correlation"]), "E08")
+    print_decision(
+        settings,
+        threads,
+        str(result["problem_correlation"]),
+        "E08",
+        deployed=True,
+    )
     guard(settings, threads, correlations, stamp_at, "E08")
 
 

@@ -130,7 +130,13 @@ def _execute(settings: Settings, threads: list[str], correlations: list[str]) ->
     result = last_result()
     _assert_result(result, linked=len(arrivals), history=history)
     _assert_times(settings, arrivals, str(result["problem_correlation"]))
-    _print_decision(settings, threads, str(result["problem_correlation"]), "E02")
+    _print_decision(
+        settings,
+        threads,
+        str(result["problem_correlation"]),
+        "E02",
+        deployed=True,
+    )
     allowed = _arrival_ids(settings, correlations)
     with open_client(settings, settings.sn_incident_user, settings.sn_incident_password) as reader:
         allowed.update(deployment_incident_ids(reader, set(threads)))
