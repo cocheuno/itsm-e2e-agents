@@ -28,8 +28,30 @@ def e01_arrival() -> dict[str, str]:
         "description": E01_DESCRIPTION,
         "opened_at": E01_OPENED,
         "scenario": "E01",
+        "state": "1",
         "impact": "3",
         "urgency": "3",
+        "category": _category("syn-store-cdn"),
+        "close_code": "",
+        "close_notes": "",
+        "notes": "",
+    }
+
+
+def e03_arrival() -> dict[str, str]:
+    """One open P1 on the tier-1 web store. It is not in the seed and not in due_arrivals."""
+    return {
+        "correlation_id": f"{MARKER}INC-E03-ARR-001",
+        "cmdb_ci": "syn-store-web",
+        "short_description": "Shoppers cannot finish checkout because the queue is saturated",
+        "description": "Larkspur Outfitters incident. The checkout queue is saturated.",
+        "opened_at": "2026-10-24 18:00:00",
+        "scenario": "E03",
+        "state": "1",
+        "impact": "1",
+        "urgency": "1",
+        "priority": "1",
+        "category": _category("syn-store-web"),
         "close_code": "",
         "close_notes": "",
         "notes": "",
@@ -55,3 +77,18 @@ def due_arrivals(moment: datetime) -> list[dict]:
 
 def _opened(value: str) -> datetime:
     return datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+
+
+def _category(ci: str) -> str:
+    """The incident category for this CI class. The import row requires it."""
+    from e2e.data.fixtures import change_world
+    from e2e.data.world import category_for_class
+
+    _changes, index = change_world()
+    info = index.get(ci)
+    if info is None:
+        raise ValueError(f"{ci} is not in the change-world CI index")
+    category = category_for_class(info["ci_class"])
+    if not category:
+        raise ValueError(f"{ci} class {info['ci_class']} has no category")
+    return category

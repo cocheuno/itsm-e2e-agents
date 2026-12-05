@@ -22,6 +22,7 @@ from e2e.scenario_records import THREAD_ID
 from e2e.scope import select_decision_rows
 
 _OURS = "correlation_idSTARTSWITHSYN-E2E-E2E-"
+_ROLLBACK_NOTE = "[agent:deployment] rollback_failed:"
 _OPEN_PRIORITY = (
     "active=true^priorityIN1,2^("
     "correlation_idSTARTSWITHSYN-INC-"
@@ -90,6 +91,7 @@ def rebuild(
     approved_on_service = 0
     open_on_ci = 0
     breaker = False
+    rollback_ids: list[str] = []
     for row in ours:
         change_id = str(row.get("sys_id") or "")
         if subject_id and change_id == subject_id:
@@ -114,9 +116,16 @@ def rebuild(
             and breaker_start <= parse_utc(closed) <= now
         ):
             breaker = True
+        started = stamp(row.get("start_date"))
+        if started and breaker_start <= parse_utc(started) <= now:
+            rollback_ids.append(change_id)
+    rollback_open, rollback_readable = _rollback_open(client, rollback_ids)
+    if rollback_open:
+        breaker = True
     tier = _tier(world, ci_name)
     impacted = 1 if service else 0
     priority, readable = open_priority_count(client, world, service)
+    readable = readable and rollback_readable
     return Ledger(
         approved_on_service=approved_on_service,
         open_on_ci=open_on_ci,
@@ -157,22 +166,60 @@ def open_priority_count(client: Any, world: DecisionWorld, service: str) -> tupl
     return found, True
 
 
+def rollback_marked(text: str) -> bool:
+    """True when a deployment note records a failed rollback."""
+    return _ROLLBACK_NOTE in text
+
+
 def within_caps(ledger: Ledger, *, risk: str) -> str:
     """pass, fail, or unreadable. Limits come from policy.yaml."""
     if not ledger.readable or ledger.tier == 0 or ledger.impacted_services == 0:
         return "unreadable"
+    if cap_clause(ledger, risk):
+        return "fail"
+    return "pass"
+
+
+def cap_clause(ledger: Ledger, risk: str) -> str:
+    """The policy key that the caps failed, or empty when they pass or cannot be read.
+
+    The order matches ``within_caps``: the seven-day cap, then one open change
+    per CI, then blast radius, then a tier-1 service that is not low risk.
+    """
+    if not ledger.readable or ledger.tier == 0 or ledger.impacted_services == 0:
+        return ""
     policy = load_policy()
     caps = policy["autonomy"]
     low = str(policy["risk_values"]["low"])
     if ledger.approved_on_service >= int(caps["auto_approved_normal_per_service_per_7_days"]):
-        return "fail"
+        return "auto_approved_normal_per_service_per_7_days"
     if ledger.open_on_ci >= int(caps["open_auto_approved_per_ci"]):
-        return "fail"
+        return "open_auto_approved_per_ci"
     if ledger.impacted_services > int(caps["blast_radius_max_services"]):
-        return "fail"
+        return "blast_radius_max_services"
     if caps["tier1_requires_low_risk"] and ledger.tier == 1 and risk != low:
-        return "fail"
-    return "pass"
+        return "tier1_requires_low_risk"
+    return ""
+
+
+def _rollback_open(client: Any, change_ids: list[str]) -> tuple[bool, bool]:
+    """Whether one of these changes recorded a failed rollback.
+
+    The second value is false when the journal could not be read.
+    """
+    usable = [item for item in change_ids if len(item) == 32]
+    if not usable:
+        return False, True
+    try:
+        rows = client.get_table(
+            "sys_journal_field",
+            query="name=change_request^element=work_notes^element_idIN" + ",".join(usable),
+            fields=["value"],
+            limit=80,
+        )
+    except ServiceNowError:
+        return False, False
+    return any(rollback_marked(str(row.get("value") or "")) for row in rows), True
 
 
 def _tier(world: DecisionWorld, ci_name: str) -> int:

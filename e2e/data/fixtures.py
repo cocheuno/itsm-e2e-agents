@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
 from cm_agents.data.generate import generate, parse_anchor
@@ -178,6 +179,17 @@ def _row(
         "caller_id": "caller",
         "assignment_group": "SYN Service Desk",
     }
+
+
+@lru_cache(maxsize=1)
+def tier1_cis() -> frozenset[str]:
+    """CI names whose local schedule is the tier-1 window. This does not read ServiceNow."""
+    fixtures = generate(SEED, parse_anchor(ANCHOR))
+    return frozenset(
+        str(row["name"])
+        for row in fixtures["cis"]
+        if "Tier-1" in str(row.get("schedule") or "")
+    )
 
 
 def change_world(anchor: str = ANCHOR) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:

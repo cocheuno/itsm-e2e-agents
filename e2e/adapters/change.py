@@ -32,7 +32,7 @@ from e2e.authority.change import apply
 from e2e.authority.change import evaluate as decide_change
 from e2e.authority.go_no_go import evaluate as decide_go
 from e2e.authority.policy import limit
-from e2e.authority.reasons import RESCHEDULE_LIMIT, hold_line
+from e2e.authority.reasons import RESCHEDULE_LIMIT, ROLLBACK_FAILED, hold_line, interrupt_hold
 from e2e.authority.rfc import completion_patch, gaps_from_journal
 from e2e.contracts import FixCatalogEntry, intake_request_from_catalog, to_intake_dict
 from e2e.errors import WorldError
@@ -137,6 +137,10 @@ def run_change(
     clock: str,
     fault_injection: str = "",
     before_decision: Callable[[Any, str], None] | None = None,
+    fail_env: str = "",
+    fail_step: str = "",
+    incident_number: str = "",
+    stop_before_deploy: bool = False,
 ) -> dict[str, Any]:
     """Run one change. Standard is pre-authorized. The authority decides a normal change."""
     threads.append(thread_id)
@@ -157,9 +161,12 @@ def run_change(
             proposed_end=proposed_end,
             recurrence_rate=0.0,
             expected_incidents_prevented=linked,
+            incident_number=incident_number or None,
         )
     )
     request["simulated_now"] = requested_at
+    if fail_env and fail_step:
+        request["fail_at"] = {"env": fail_env, "step": _fail_step(catalog, fail_step)}
     with open_client(
         settings, settings.sn_agent_user, settings.sn_agent_password
     ) as agent, open_client(
@@ -223,7 +230,17 @@ def run_change(
             settings.sn_agent_user,
             fault_injection,
             before_decision,
+            stop_before_deploy,
         )
+
+
+def _fail_step(catalog: FixCatalogEntry, fail_step: str) -> str:
+    """``first`` is the strategy's first simulator step. Any other name is used as given."""
+    if fail_step != "first":
+        return fail_step
+    from cm_agents.deploy.simulator import steps_for
+
+    return steps_for(str(catalog.deployment_strategy))[0]
 
 
 def graph_usage() -> dict[str, int]:
@@ -386,13 +403,17 @@ def _drive(
     change_user: str,
     fault_injection: str,
     before_decision: Callable[[Any, str], None] | None,
+    stop_before_deploy: bool,
 ) -> dict[str, Any]:
     """Approve each requested step, then apply go/no-go. One counter bounds reschedules."""
     probed = False
     approvals = 0
     tries = 0
     cap = limit("reschedule_limit")
-    while status["interrupt"] in {"authorization", "go_no_go"}:
+    while status["interrupt"] in {"authorization", "go_no_go", "rollback_failed"}:
+        if status["interrupt"] == "rollback_failed":
+            code = interrupt_hold("rollback_failed") or ROLLBACK_FAILED
+            _hold(writer, problem_id, code, status["interrupt"])
         if status["interrupt"] == "authorization":
             approvals += 1
             if approvals > 2 * (cap + 1):
@@ -415,6 +436,12 @@ def _drive(
             status = _graph_call(resume_change, graph_settings, thread_id, AUTH_RESUME)
             _repin(clock)
             continue
+        if stop_before_deploy:
+            current = _find_change(agent, thread_id)
+            if current is None:
+                raise WorldError("change was not created")
+            print(f"case stopped before deploy state={current.get('state') or 'empty'}")
+            return current
         choice = decide_go(authority, change_id, authority_user=authority_user)
         status = _graph_call(resume_change, graph_settings, thread_id, choice.resume())
         _repin(clock)
@@ -426,10 +453,19 @@ def _drive(
         if status["interrupt"] not in {"authorization", "go_no_go"}:
             code = choice.reason_code or RESCHEDULE_LIMIT
             _hold(writer, problem_id, code, choice.reason)
+    if status["interrupt"] == "rollback_failed":
+        code = interrupt_hold("rollback_failed") or ROLLBACK_FAILED
+        _hold(writer, problem_id, code, status["interrupt"])
     if status["interrupt"] != "none":
         raise WorldError(f"change stopped at {status['interrupt']} state {status['state']}")
     final, state, close_code = _closed_change(agent, thread_id)
     print(f"case readback state={state or 'empty'} close_code={close_code or 'empty'}")
+    if state == "3" and close_code == "unsuccessful":
+        _assert_plans(final, catalog)
+        if ref(read_problem(writer, problem_id).get("rfc")) != change_id:
+            raise WorldError("problem rfc did not read back")
+        print("case plans=match rfc=set unsuccessful")
+        return final
     if state != "3" or close_code != "successful":
         raise WorldError("change did not close successful")
     _assert_plans(final, catalog)
@@ -458,7 +494,7 @@ def _decide(
         fault_injection=fault_injection,
     )
     if decision.outcome == "hold":
-        _hold(writer, problem_id, decision.reason, decision.comment)
+        _hold(writer, problem_id, decision.reason, decision.comment, decision.detail)
     apply(authority, change_id, decision, authority_user)
     if decision.outcome == "reject":
         assert_authority_only(authority, change_id, authority_user)
@@ -473,8 +509,10 @@ def _until_state(step: str) -> str:
     raise WorldError(f"change stopped at authorization {step or 'empty'}")
 
 
-def _hold(writer: Any, problem_id: str, code: str, evidence: str) -> None:
-    note(writer, problem_id, hold_line(code, ""))
+def _hold(
+    writer: Any, problem_id: str, code: str, evidence: str, detail: str = ""
+) -> None:
+    note(writer, problem_id, hold_line(code, detail))
     detail = " ".join(evidence.split())
     if detail:
         note(writer, problem_id, detail)

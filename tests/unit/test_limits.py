@@ -32,6 +32,8 @@ class _Client:
                 {"sysapproval": row["sys_id"], "approver": _USER, "sys_updated_by": _AUTHORITY}
                 for row in self._changes
             ]
+        if table == "sys_journal_field":
+            return []
         raise AssertionError(table)
 
 

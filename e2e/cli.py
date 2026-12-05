@@ -47,6 +47,9 @@ def main(argv: list[str] | None = None) -> int:
     scenario_sub = scenario.add_subparsers(dest="scenario_command", required=True)
     scenario_run = scenario_sub.add_parser("run", help="Run E01 through E12, or all")
     scenario_run.add_argument("name", help="E01 through E12, or all")
+    report = sub.add_parser("report", help="Read a report from ServiceNow")
+    report_sub = report.add_subparsers(dest="report_command", required=True)
+    report_sub.add_parser("held", help="List held cases and their reason codes")
     args = parser.parse_args(argv)
     try:
         settings = load_settings()
@@ -81,6 +84,12 @@ def main(argv: list[str] | None = None) -> int:
 
             run_until_idle(settings)
             return 0
+        if args.command == "report":
+            if args.report_command != "held":
+                raise WorldError("report command must be held")
+            from e2e.reports.held import report_held
+
+            return report_held(settings)
         from e2e.scenarios import run_scenarios
 
         if args.scenario_command != "run":

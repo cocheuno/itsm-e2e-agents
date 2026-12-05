@@ -45,6 +45,7 @@ _FIELDS = [
     "impact",
     "urgency",
     "priority",
+    "u_caused_by",
     "assignment_group",
     "parent",
     "close_code",
@@ -53,6 +54,7 @@ _FIELDS = [
     "short_description",
     "description",
     "correlation_id",
+    "opened_at",
     "sys_updated_on",
 ]
 
@@ -129,13 +131,26 @@ def _triage_open(settings: Settings) -> dict[str, int]:
                 page_size=50,
                 max_records=50,
             )
+            caused = client.get_records(
+                "incident",
+                query="correlation_idSTARTSWITHSYN-E2E-^state=1",
+                fields=_FIELDS,
+                page_size=20,
+                max_records=20,
+            )
         except ServiceNowError as exc:
             raise http_failure("open incidents", exc) from None
+        seen = {str(row.get("sys_id") or "") for row in rows}
+        for row in caused:
+            if str(row.get("sys_id") or "") not in seen:
+                rows.append(row)
         names = ci_names(client, {str(row.get("cmdb_ci") or "") for row in rows})
         articles, problems = _known_errors(client)
         for row in rows:
             opened = stamp(row.get("opened_at"))
-            if not opened or opened > clock:
+            # A deployment incident is opened on the platform clock. The simulated
+            # clock can still be earlier. It is not a future arrival.
+            if not _ref(row.get("u_caused_by")) and (not opened or opened > clock):
                 continue
             ci_name = names.get(str(row.get("cmdb_ci") or ""), "")
             if not ci_name:
@@ -149,9 +164,8 @@ def _triage_open(settings: Settings) -> dict[str, int]:
                 "close_code": str(row.get("close_code") or ""),
                 "scenario": "",
             }
-            if not planned["close_notes"]:
-                raise WorldError("open incident has no notes to restore")
             outcome = _handle(
+                settings,
                 client,
                 registry,
                 audit,
@@ -173,6 +187,7 @@ def _triage_open(settings: Settings) -> dict[str, int]:
 
 
 def _handle(
+    settings: Settings,
     client,
     registry,
     audit,
@@ -205,13 +220,41 @@ def _handle(
     sys_id = str(current["sys_id"])
     allowed.add(sys_id)
     triaged = matched = restored = skipped = 0
-    if _triage_done(current, category, group_id):
+    impact = _ref(current.get("impact"))
+    urgency = _ref(current.get("urgency"))
+    if impact not in {"1", "2", "3"}:
+        impact = "3"
+    if urgency not in {"1", "2", "3"}:
+        urgency = "3"
+    if _triage_done(current, category, group_id, impact, urgency):
         skipped += 1
     else:
-        decision = triage_decision(sys_id, category, "3", "3", group_name)
+        decision = triage_decision(sys_id, category, impact, urgency, group_name)
         _execute(registry, audit, decision)
         triaged += 1
         current = _read(client, sys_id)
+    caused_by = _ref(current.get("u_caused_by"))
+    if caused_by:
+        _link_caused_by(settings, client, sys_id, caused_by)
+        print("incident linked through the change")
+        return {
+            "created": created,
+            "triaged": triaged,
+            "matched": matched,
+            "restored": restored,
+            "skipped": skipped,
+            "row": current,
+        }
+    if _major_open(current, ci_name):
+        print("major incident left open")
+        return {
+            "created": created,
+            "triaged": triaged,
+            "matched": matched,
+            "restored": restored,
+            "skipped": skipped,
+            "row": current,
+        }
     incident = {
         "cmdb_ci": _ref(current.get("cmdb_ci")),
         "short_description": str(current.get("short_description") or ""),
@@ -235,6 +278,8 @@ def _handle(
             matched += 1
             current = _read(client, sys_id)
     else:
+        if not str(row.get("close_notes") or ""):
+            raise WorldError("open incident has no notes to restore")
         try:
             outcome = outcome_for(row)
         except ValueError as exc:
@@ -281,13 +326,51 @@ def _execute(registry, audit, decision: dict) -> None:
         raise WorldError(f"{decision['tool']} stayed a dry run")
 
 
-def _triage_done(row: dict, category: str, group_id: str) -> bool:
+def _triage_done(row: dict, category: str, group_id: str, impact: str, urgency: str) -> bool:
     return (
         _ref(row.get("category")) == category
-        and _ref(row.get("impact")) == "3"
-        and _ref(row.get("urgency")) == "3"
+        and _ref(row.get("impact")) == impact
+        and _ref(row.get("urgency")) == urgency
         and _ref(row.get("assignment_group")) == group_id
     )
+
+
+def _major_open(row: dict, ci_name: str) -> bool:
+    """A tier-1 P1 or P2 stays open. Restoration depends on the held change."""
+    from e2e.data.fixtures import tier1_cis
+
+    if ci_name not in tier1_cis():
+        return False
+    if _ref(row.get("priority")) in {"1", "2"}:
+        return True
+    return _ref(row.get("impact")) == "1" and _ref(row.get("urgency")) == "1"
+
+
+def _link_caused_by(settings: Settings, client, incident_id: str, change_id: str) -> None:
+    """Point the open incident at the problem that owns the change. Do not resolve it."""
+    with open_client(settings, settings.sn_problem_user, settings.sn_problem_password) as problems:
+        try:
+            rows = problems.get_table(
+                "problem",
+                query=f"rfc={change_id}",
+                fields=["sys_id", "number"],
+                limit=2,
+            )
+        except ServiceNowError as exc:
+            raise http_failure("caused-by problem", exc) from None
+    if len(rows) != 1:
+        raise WorldError(f"problems for the caused-by change={len(rows)}")
+    problem_id = str(rows[0].get("sys_id") or "")
+    try:
+        client.update_record("incident", incident_id, {"parent": problem_id})
+    except ServiceNowError as exc:
+        raise http_failure("caused-by link", exc) from None
+    current = _read(client, incident_id)
+    if _ref(current.get("parent")) != problem_id:
+        raise WorldError("caused-by incident parent did not stick")
+    if _ref(current.get("state")) == "6":
+        raise WorldError("caused-by incident was resolved")
+    print(f"incident parent={rows[0].get('number') or 'empty'}")
 
 
 def _known_done(row: dict, problem_id: str) -> bool:

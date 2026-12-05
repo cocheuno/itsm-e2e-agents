@@ -173,6 +173,11 @@ def entries() -> tuple[dict[str, object], ...]:
     )
 
 
+def for_ci(ci: str) -> list[dict[str, object]]:
+    """Catalog rows whose CI name is this CI. The caller does not guess among several."""
+    return [row for row in entries() if row["ci"] == ci]
+
+
 def for_mechanism_class(mechanism: str, ci_class: str) -> list[dict[str, object]]:
     return [
         row
@@ -212,5 +217,25 @@ def known_error_text(mechanism: str) -> tuple[str, str]:
         return (
             "The cache was not cleared. A stale page was served.",
             "Retry the page. Clear the cache at the next maintenance window.",
+        )
+    if mechanism == "connection_pool_exhausted":
+        return (
+            "The connection pool was exhausted. New requests waited on a lock.",
+            "Retry the request. Recycle the pool at the next maintenance window.",
+        )
+    if mechanism == "stale_feature_flag":
+        return (
+            "A feature flag was stale. The service kept the old setting.",
+            "Retry the page. Reload the flag snapshot at the next maintenance window.",
+        )
+    if mechanism == "service_account_key_stale":
+        return (
+            "The service account key was stale. The batch could not authenticate.",
+            "Retry the batch. Rotate the key at the next maintenance window.",
+        )
+    if mechanism == "checkout_saturation":
+        return (
+            "The checkout queue was saturated. Buyers waited past the page timeout.",
+            "Retry the checkout. Drain the queue at the next maintenance window.",
         )
     return "", ""

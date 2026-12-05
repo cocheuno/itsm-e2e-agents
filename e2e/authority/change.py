@@ -15,6 +15,12 @@ ignored.
 ``fault_injection`` is set only from a scenario policy overlay. The only value
 that changes a criterion is ``conflicts``, and it marks the conflict check
 unreadable. That can only hold the case. It cannot turn a failure into a pass.
+
+Criteria 1 to 6 are about the change. A failure rejects. Criteria 7 and 8
+limit how much autonomy is allowed. A failure of either holds, and the
+approval rows stay requested. Criterion 7 holds with ``autonomy_cap``.
+Criterion 8 holds with ``kill_switch`` or ``breaker_open``. An unreadable
+criterion still holds with ``criterion_unreadable``, ahead of a limit.
 """
 
 from __future__ import annotations
@@ -30,12 +36,15 @@ from cm_agents.servicenow.changes import conflicts_for
 from cm_agents.servicenow.client import ServiceNowError
 
 from e2e.adapters.incident import ref, stamp
-from e2e.authority.limits import Ledger, rebuild, within_caps
+from e2e.authority.limits import Ledger, cap_clause, rebuild, within_caps
 from e2e.authority.policy import load_policy
 from e2e.authority.reasons import (
+    AUTONOMY_CAP,
+    BREAKER_OPEN,
     CRITERION_UNREADABLE,
     EMERGENCY_NOT_DELEGATED,
     HIGH_RISK_NOT_DELEGATED,
+    KILL_SWITCH,
 )
 from e2e.authority.root_cause import accepted_confirmation
 from e2e.data.catalog import for_mechanism_class
@@ -75,6 +84,7 @@ class AuthorityDecision:
     outcome: str
     reason: str
     comment: str
+    detail: str = ""
 
 
 def plans_result(stored: dict[str, Any], *, mechanism: str, ci_class: str) -> str:
@@ -205,10 +215,12 @@ def evaluate(
     )
     ledger = _ledger(client, world, change, authority_user, change_lines)
     results = list(rows)
+    risk = str(change.get("risk") or "")
     results[5] = ("open_priority", _priority(ledger))
-    results[6] = ("autonomy_limits", _caps(ledger, str(change.get("risk") or "")))
+    results[6] = ("autonomy_limits", _caps(ledger, risk))
     results[7] = ("kill_switch_breaker", _switch(ledger))
-    return _outcome(results)
+    limit_reason, detail = _limit_hold(ledger, risk)
+    return _outcome(results, limit_reason=limit_reason, detail=detail)
 
 
 def apply(client: Any, change_id: str, decision: AuthorityDecision, user_name: str) -> None:
@@ -233,21 +245,67 @@ def apply(client: Any, change_id: str, decision: AuthorityDecision, user_name: s
         raise http_failure("approval", exc) from None
 
 
-def _outcome(results: list[tuple[str, str]]) -> AuthorityDecision:
+_LIMIT_CRITERIA = {"autonomy_limits", "kill_switch_breaker"}
+_LIMIT_HOLDS = {KILL_SWITCH, BREAKER_OPEN, AUTONOMY_CAP}
+
+
+def _outcome(
+    results: list[tuple[str, str]],
+    *,
+    limit_reason: str = "",
+    detail: str = "",
+) -> AuthorityDecision:
+    """Hold on unreadable evidence, then on a limit, and reject a content failure.
+
+    An unreadable criterion holds before a limit. A kill switch holds before
+    an open breaker, and either holds before the autonomy cap. A failure of
+    criteria 1 to 6 rejects only when criteria 7 and 8 passed.
+    """
     if any(result == "unreadable" for _name, result in results):
         return AuthorityDecision(
             outcome="hold",
             reason=CRITERION_UNREADABLE,
             comment=_comment("hold", results),
         )
-    failed = [name for name, result in results if result == "fail"]
+    if limit_reason in _LIMIT_HOLDS:
+        return AuthorityDecision(
+            outcome="hold",
+            reason=limit_reason,
+            comment=_comment("hold", results),
+            detail=detail if limit_reason == AUTONOMY_CAP else "",
+        )
+    failed = [
+        name
+        for name, result in results
+        if result == "fail" and name not in _LIMIT_CRITERIA
+    ]
     if failed:
         return AuthorityDecision(
             outcome="reject",
             reason=failed[0],
             comment=_comment("reject", results),
         )
+    if any(name in _LIMIT_CRITERIA and result == "fail" for name, result in results):
+        return AuthorityDecision(
+            outcome="hold",
+            reason=CRITERION_UNREADABLE,
+            comment=_comment("hold", results),
+        )
     return AuthorityDecision(outcome="approve", reason="", comment=_comment("approve", results))
+
+
+def _limit_hold(ledger: Ledger | None, risk: str) -> tuple[str, str]:
+    """The hold code for criteria 7 and 8, and the cap clause when that is the code."""
+    if ledger is None or not ledger.readable:
+        return "", ""
+    if ledger.kill_switch:
+        return KILL_SWITCH, ""
+    if ledger.breaker_open:
+        return BREAKER_OPEN, ""
+    clause = cap_clause(ledger, risk)
+    if clause:
+        return AUTONOMY_CAP, clause
+    return "", ""
 
 
 def _comment(outcome: str, results: tuple[tuple[str, str], ...] | list[tuple[str, str]]) -> str:

@@ -96,6 +96,10 @@ Do not run `cm-agents scenario` on this PDI. Its clean-up deletes every `SYN-` c
 
 A full `cm-agents` teardown and seed is part of the Phase 6 gate. It sweeps `correlation_idSTARTSWITHSYN-` and would remove the other project's incidents and change. That run needs an agreed window with the other project.
 
+## Major incident stays open
+
+Path 3 leaves the tier-1 P1 open. The case graph raises an emergency change from the catalog and links it to that incident. The authority holds the change `emergency_not_delegated`, and the approval rows stay requested. Service restoration depends on the held change. The incident agent does not apply a known-error workaround to a tier-1 P1 or P2, and the resolver simulator does not resolve it. The incident stays open until that change is no longer held.
+
 ## Change-graph NameError
 
 One E02 run failed inside the change graph with `NameError: name 'Any' is not defined`. That run was in a process that had already run other scenarios. The adapter printed the type and dropped the traceback. A later process ran E02 first, twice, and both runs entered the graph. Later `start_change` calls in that same process also entered the graph. The failure was not reproduced, so no frame names a line. A scan of `ChangeManagementAgent` found no runtime use of `Any` outside annotations, and every module that names `Any` imports it from `typing`. `failure_line` keeps the type, a short message, and the last eight frames, and the caller raises from the original exception. `ChangeManagementAgent` was not edited. If a later trace shows `get_type_hints` on `ChangeState`, the change in `cm_agents.graphs.state` is to keep `Any` in that module's globals at runtime, or to drop `from __future__ import annotations` on `ChangeState` so the annotation cannot lose the name.

@@ -27,6 +27,198 @@ from e2e.settings import Settings
 from e2e.simulator.registry import clear as clear_delivered
 
 
+def reset_simulator() -> None:
+    """Drop deployment-simulator state at a scenario boundary.
+
+    A later scenario must not inherit a PROD failure. Callers do not reset
+    between two changes of one scenario.
+    """
+    from cm_agents.deploy.simulator import reset_state
+
+    from e2e.adapters.change import bind_change_repo
+
+    bind_change_repo()
+    reset_state()
+
+
+def graph_mark() -> dict[str, int]:
+    """Cumulative change-graph usage. A scenario subtracts this from a later read."""
+    from e2e.adapters.change import graph_usage
+
+    return graph_usage()
+
+
+def print_usage(label: str, before: dict[str, int]) -> dict[str, int]:
+    """Print this step's proposal usage and the graph delta since ``before``."""
+    from e2e.adapters.change import graph_usage
+    from e2e.case_graph import last_result
+
+    current = graph_usage()
+    llm = last_result().get("llm") or {}
+    print(
+        f"{label} llm prompt={int(llm.get('prompt_tokens') or 0)} "
+        f"completion={int(llm.get('completion_tokens') or 0)} "
+        f"llm_latency_ms={int(llm.get('latency_ms') or 0)} "
+        f"graph calls={current['calls']} tokens={current['tokens']} "
+        f"latency_ms={current['latency_ms']} "
+        f"delta_calls={current['calls'] - before['calls']} "
+        f"delta_tokens={current['tokens'] - before['tokens']} "
+        f"delta_latency_ms={current['latency_ms'] - before['latency_ms']}"
+    )
+    return current
+
+
+def emit_held_report() -> None:
+    """Run ``e2e report held`` in a child process so the log names that command.
+
+    The child reads ServiceNow. It does not decide a case. A failure stops
+    the scenario before cleanup.
+    """
+    import subprocess
+    import sys
+
+    print("e2e report held")
+    completed = subprocess.run(
+        [sys.executable, "-m", "e2e.cli", "report", "held"],
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise WorldError(f"e2e report held exited {completed.returncode}")
+
+
+def configure_case(
+    settings: Settings,
+    threads: list[str],
+    overlay: Any,
+    base_uri: str,
+    *,
+    focus: frozenset[str] | None = None,
+) -> None:
+    """Install the overlay. This does not clear the open case result."""
+    from e2e.case_graph import Hooks, configure
+
+    configure(
+        Hooks(
+            overlay=overlay,
+            base_uri=base_uri,
+            threads=threads,
+            focus=focus,
+        )
+    )
+
+
+def incident_row(settings: Settings, correlation: str, fields: list[str]) -> dict[str, Any]:
+    """The one incident for this correlation, read as the incident user."""
+    with open_client(
+        settings, settings.sn_incident_user, settings.sn_incident_password
+    ) as reader:
+        try:
+            rows = reader.get_table(
+                "incident",
+                query=f"correlation_id={correlation}",
+                fields=fields,
+                limit=2,
+            )
+        except ServiceNowError as exc:
+            raise http_failure("incident read", exc) from None
+    if len(rows) != 1:
+        raise WorldError(f"incidents={len(rows)}")
+    return rows[0]
+
+
+def problem_notes(settings: Settings, problem_id: str) -> list[str]:
+    """Problem work notes, read as the authority user."""
+    notes = _journal(
+        settings,
+        settings.sn_authority_user,
+        settings.sn_authority_password,
+        table="problem",
+        element="work_notes",
+        record_id=problem_id,
+        action="problem notes",
+    )
+    return [text for _who, text in notes]
+
+
+def change_record(settings: Settings, thread_id: str, fields: list[str]) -> dict[str, Any]:
+    """The one change for this thread, read as the change user."""
+    with open_client(settings, settings.sn_agent_user, settings.sn_agent_password) as agent:
+        try:
+            rows = agent.get_table(
+                "change_request",
+                query=f"correlation_id={thread_id}",
+                fields=fields,
+                limit=2,
+            )
+        except ServiceNowError as exc:
+            raise http_failure("change read", exc) from None
+    if len(rows) != 1:
+        raise WorldError(f"changes={len(rows)}")
+    return rows[0]
+
+
+def approval_states(settings: Settings, change_id: str) -> list[str]:
+    """Approval-row states for one change, read as the change user."""
+    with open_client(settings, settings.sn_agent_user, settings.sn_agent_password) as agent:
+        try:
+            rows = agent.get_table(
+                "sysapproval_approver",
+                query=f"sysapproval={change_id}",
+                fields=["state"],
+                limit=40,
+            )
+        except ServiceNowError as exc:
+            raise http_failure("approval rows", exc) from None
+    return [str(row.get("state") or "") for row in rows]
+
+
+def thursday_window(moment: str, service: str) -> tuple[str, str]:
+    """The next Thursday maintenance span that meets lead time and skips a freeze.
+
+    Tuesday spans are Wednesday in GMT, which is the blackout. Those are skipped.
+    """
+    from datetime import timedelta
+
+    from cm_agents.data.import_time import EASTERN, UTC, parse_utc
+    from cm_agents.enablement.windows import earliest_window
+
+    from e2e.authority.policy import load_policy
+
+    now = parse_utc(moment)
+    occupied: list[tuple[Any, Any]] = []
+    freezes = list(load_policy()["freezes"])
+    for _ in range(8):
+        span = earliest_window(
+            now=now,
+            duration=timedelta(hours=2),
+            tier=2,
+            service=service,
+            lead_business_days=2,
+            freezes=freezes,
+            occupied=occupied,
+        )
+        if span is None:
+            raise WorldError("no maintenance window")
+        start, end = span
+        if start.astimezone(EASTERN).weekday() == 3:
+            pattern = "%Y-%m-%d %H:%M:%S"
+            return (
+                start.astimezone(UTC).strftime(pattern),
+                end.astimezone(UTC).strftime(pattern),
+            )
+        occupied.append((start, end))
+    raise WorldError("no Thursday window")
+
+
+def service_of(settings: Settings, ci_name: str) -> str:
+    """The service named on this CI. The change user reads it. Admin is not used."""
+    from e2e.evidence import decision_world
+
+    with open_client(settings, settings.sn_agent_user, settings.sn_agent_password) as agent:
+        world = decision_world(agent)
+    return str(world.ci_index.get(ci_name, {}).get("service") or "")
+
+
 def run_cleaned(
     settings: Settings,
     threads: list[str],
@@ -42,6 +234,7 @@ def run_cleaned(
 
     clear_hooks()
     clear_delivered()
+    reset_simulator()
     keep: dict[str, set[str]] | None = None
     correlations: list[str] = []
     caught: BaseException | None = None
@@ -66,6 +259,7 @@ def run_cleaned(
         pin(None)
         clear_hooks()
         clear_delivered()
+        reset_simulator()
     if caught is not None:
         raise caught
 

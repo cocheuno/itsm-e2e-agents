@@ -294,6 +294,59 @@ def close_problem(
     return state
 
 
+# Backward targets the state model may allow. The live check_only call picks one.
+_REOPEN_FROM = {
+    "104": ("103", "102", "101"),
+    "106": ("104", "103", "102"),
+    "103": ("102", "101"),
+    "107": ("106", "104", "103"),
+}
+
+
+def reopen_problem(writer: Any, base_uri: str, problem_id: str) -> str:
+    """Move a failed fix back to the first backward state this model allows.
+
+    A problem left in Root Cause Analysis is moved to Fix in Progress first,
+    because that is the state the fix occupied. The printed line is the
+    backward move check_only accepted.
+    """
+    state = problem_state(writer, problem_id)
+    if state == "103":
+        state = _move_to(
+            writer,
+            base_uri,
+            problem_id,
+            "104",
+            {"fix_notes": "Fix attempt failed.", "close_notes": "The change rolled back."},
+        )
+    source = state
+    for target in _REOPEN_FROM.get(state, ()):
+        if not _check_move(writer, base_uri, problem_id, target):
+            continue
+        moved = _move_to(writer, base_uri, problem_id, target, {})
+        print(f"case reopened {source} -> {moved}")
+        return moved
+    raise WorldError(f"problem state model has no reopen from {source}")
+
+
+def _check_move(writer: Any, base_uri: str, problem_id: str, target: str) -> bool:
+    response = post_operation(
+        writer,
+        base_uri,
+        "move",
+        {"sys_id": problem_id, "state": target, "fields": {}, "check_only": True},
+    )
+    result = response.get("result")
+    if not isinstance(result, dict):
+        result = {}
+    allowed = int(response.get("status") or 0) == 200 and bool(result.get("ok"))
+    print(
+        f"case check ->{target} status={response.get('status')} "
+        f"allowed={'yes' if allowed else 'no'}"
+    )
+    return allowed and bool(result.get("check_only"))
+
+
 def _move_to(
     writer: Any,
     base_uri: str,

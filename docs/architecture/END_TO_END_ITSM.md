@@ -254,7 +254,7 @@ Creating a known-error article requires `itil` on this instance, and `itil` cont
 | Normal, high risk | Agent | **Hold** (`high_risk_not_delegated`) |
 | Emergency | — | **Hold** (`emergency_not_delegated`) |
 
-**Decision rule.** The authority re-reads everything from ServiceNow under its own user. It does not use the state passed by the requesting agent. Approve only if all are true; otherwise reject (a criterion failed) or hold (a criterion could not be evaluated).
+**Decision rule.** The authority re-reads everything from ServiceNow under its own user. It does not use the state passed by the requesting agent. Approve only if all are true. A failure of criteria 1 to 6 rejects. A failure of criterion 7 or 8 holds: those criteria limit how much autonomy is allowed, not whether the change is sound. Criterion 7 holds with `autonomy_cap`. Criterion 8 holds with `kill_switch` when the kill switch is on, and `breaker_open` when the breaker is open. The approval rows stay requested. Missing or unreadable evidence still holds (`criterion_unreadable`). The comment lists each criterion as pass, fail, or unreadable, then one outcome line: `approve`, `reject`, or `hold`. A limit failure's outcome is `hold`.
 
 | # | Criterion | Evidence |
 |---|---|---|

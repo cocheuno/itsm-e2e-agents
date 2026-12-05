@@ -13,6 +13,8 @@ OPEN_PRIORITY = "open_p1_p2"
 BREAKER_OPEN = "breaker_open"
 KILL_SWITCH = "kill_switch"
 RESCHEDULE_LIMIT = "reschedule_limit"
+AUTONOMY_CAP = "autonomy_cap"
+ROLLBACK_FAILED = "rollback_failed"
 
 HOLDS = (
     RCA_UNCONFIRMED,
@@ -26,7 +28,16 @@ HOLDS = (
     BREAKER_OPEN,
     KILL_SWITCH,
     RESCHEDULE_LIMIT,
+    AUTONOMY_CAP,
+    ROLLBACK_FAILED,
 )
+
+
+def interrupt_hold(kind: str) -> str:
+    """The hold code for a change-graph stop. Any other stop is not this hold."""
+    if kind == "rollback_failed":
+        return ROLLBACK_FAILED
+    return ""
 
 
 def hold_line(code: str, evidence: str) -> str:

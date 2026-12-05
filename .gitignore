@@ -1,6 +1,8 @@
 .env
 var/
 reports/
+!e2e/reports/
+!e2e/reports/**
 data/synthetic/
 .venv/
 __pycache__/

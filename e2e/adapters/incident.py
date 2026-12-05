@@ -30,6 +30,8 @@ INCIDENT_FIELDS = [
     "caller_id",
     "assignment_group",
     "state",
+    "impact",
+    "urgency",
     "correlation_id",
     "close_notes",
     "parent",

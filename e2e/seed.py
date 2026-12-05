@@ -717,6 +717,18 @@ def import_opened_incident(
     payload["u_resolved_at"] = to_import_wall(resolved_at)
     if not parent_id:
         payload.pop("u_parent", None)
+    if str(row.get("state") or "") == "1":
+        payload["u_state"] = "1"
+        payload["u_incident_state"] = "1"
+        payload["u_active"] = "true"
+        for key in ("u_close_code", "u_close_notes", "u_resolved_at"):
+            payload.pop(key, None)
+        if row.get("impact"):
+            payload["u_impact"] = str(row["impact"])
+        if row.get("urgency"):
+            payload["u_urgency"] = str(row["urgency"])
+        if row.get("priority"):
+            payload["u_priority"] = str(row["priority"])
     return post_import_row(admin, payload)
 
 

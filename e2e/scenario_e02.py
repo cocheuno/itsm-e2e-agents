@@ -23,6 +23,7 @@ from e2e.guard import assert_run_quiet, deployment_incident_ids, latest_incident
 from e2e.instance import http_failure, open_client
 from e2e.paths import repo_root
 from e2e.scenario_common import print_decision as _print_decision
+from e2e.scenario_common import reset_simulator
 from e2e.scenario_records import delete_exact_changes, delete_scenario_threads, delete_unkept
 from e2e.settings import Settings
 from e2e.simulator.deliver import delete_staging, deliver_arrivals
@@ -54,6 +55,7 @@ def run(settings: Settings, threads: list[str]) -> None:
     """Start from the seeded world, prove detection, then remove this case's rows."""
     clear_hooks()
     clear_delivered()
+    reset_simulator()
     keep: dict[str, set[str]] | None = None
     correlations: list[str] = []
     caught: BaseException | None = None
@@ -78,6 +80,7 @@ def run(settings: Settings, threads: list[str]) -> None:
         pin(None)
         clear_hooks()
         clear_delivered()
+        reset_simulator()
     if caught is not None:
         raise caught
 

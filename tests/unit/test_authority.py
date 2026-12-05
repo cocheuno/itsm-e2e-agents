@@ -8,6 +8,7 @@ from e2e.authority.change import (
     _authored,
     _caps,
     _clock,
+    _limit_hold,
     _linked,
     _outcome,
     _priority,
@@ -19,7 +20,16 @@ from e2e.authority.change import (
     plans_result,
     problem_result,
 )
-from e2e.authority.reasons import CRITERION_UNREADABLE, hold_line
+from e2e.authority.limits import Ledger, cap_clause, rebuild, rollback_marked, within_caps
+from e2e.authority.reasons import (
+    AUTONOMY_CAP,
+    BREAKER_OPEN,
+    CRITERION_UNREADABLE,
+    KILL_SWITCH,
+    ROLLBACK_FAILED,
+    hold_line,
+    interrupt_hold,
+)
 from e2e.authority.root_cause import accepted_confirmation, confirmed, decision_note
 from e2e.data.catalog import entries
 from e2e.data.world import LOGS, PHRASES
@@ -210,6 +220,186 @@ def test_plan_quality_is_unreadable_without_the_recorded_factor() -> None:
     assert checklist_result([f"[agent:risk] scored: low. {factors}"]) == "pass"
     assert checklist_result(["[agent:risk] scored: low score 1"]) == "unreadable"
     assert "log_rotation_stopped" in PHRASES
+
+
+def _ledger(**overrides: object) -> Ledger:
+    values: dict[str, object] = {
+        "approved_on_service": 0,
+        "open_on_ci": 0,
+        "breaker_open": False,
+        "impacted_services": 1,
+        "tier": 2,
+        "kill_switch": False,
+        "open_priority": 0,
+        "readable": True,
+    }
+    values.update(overrides)
+    return Ledger(**values)  # type: ignore[arg-type]
+
+
+def _eight(**marks: str) -> list[tuple[str, str]]:
+    names = (
+        "linked_problem",
+        "catalog_plans",
+        "risk_impact",
+        "plan_quality",
+        "conflict_freeze_lead",
+        "open_priority",
+        "autonomy_limits",
+        "kill_switch_breaker",
+    )
+    return [(name, marks.get(name, "pass")) for name in names]
+
+
+def test_a_limit_failure_holds_and_a_content_failure_rejects() -> None:
+    capped = _ledger(approved_on_service=2)
+    reason, detail = _limit_hold(capped, "4")
+    assert reason == AUTONOMY_CAP
+    assert detail == "auto_approved_normal_per_service_per_7_days"
+    assert within_caps(capped, risk="4") == "fail"
+    decision = _outcome(
+        _eight(autonomy_limits="fail"),
+        limit_reason=reason,
+        detail=detail,
+    )
+    assert decision.outcome == "hold"
+    assert decision.reason == AUTONOMY_CAP
+    assert decision.detail == detail
+    assert "autonomy_limits: fail" in decision.comment
+    assert decision.comment.endswith("outcome: hold")
+    assert hold_line(AUTONOMY_CAP, detail) == f"Hold {AUTONOMY_CAP}. {detail}"
+
+    opened = _ledger(open_on_ci=1)
+    assert cap_clause(opened, "4") == "open_auto_approved_per_ci"
+    wide = _ledger(impacted_services=2)
+    assert cap_clause(wide, "4") == "blast_radius_max_services"
+    tier = _ledger(tier=1)
+    assert cap_clause(tier, "3") == "tier1_requires_low_risk"
+    assert cap_clause(_ledger(approved_on_service=2, open_on_ci=1), "4").startswith(
+        "auto_approved"
+    )
+
+    killed = _ledger(kill_switch=True, breaker_open=True, approved_on_service=2)
+    assert _switch(killed) == "fail"
+    assert _limit_hold(killed, "4") == (KILL_SWITCH, "")
+    kill = _outcome(_eight(kill_switch_breaker="fail"), limit_reason=KILL_SWITCH)
+    assert kill.outcome == "hold"
+    assert kill.reason == KILL_SWITCH
+    assert kill.detail == ""
+    assert kill.comment.endswith("outcome: hold")
+
+    broken = _ledger(breaker_open=True)
+    assert _limit_hold(broken, "4") == (BREAKER_OPEN, "")
+    breaker = _outcome(
+        _eight(kill_switch_breaker="fail"),
+        limit_reason=BREAKER_OPEN,
+    )
+    assert breaker.reason == BREAKER_OPEN
+    assert breaker.outcome == "hold"
+
+    content = _outcome(_eight(catalog_plans="fail"))
+    assert content.outcome == "reject"
+    assert content.reason == "catalog_plans"
+    assert content.comment.endswith("outcome: reject")
+
+    both = _outcome(
+        _eight(catalog_plans="fail", autonomy_limits="fail"),
+        limit_reason=AUTONOMY_CAP,
+        detail="open_auto_approved_per_ci",
+    )
+    assert both.outcome == "hold"
+    assert both.reason == AUTONOMY_CAP
+    assert "catalog_plans: fail" in both.comment
+
+    unread = _outcome(
+        _eight(autonomy_limits="unreadable"),
+        limit_reason=KILL_SWITCH,
+    )
+    assert unread.outcome == "hold"
+    assert unread.reason == CRITERION_UNREADABLE
+
+
+def test_a_failed_rollback_note_opens_the_breaker() -> None:
+    from cm_agents.data.import_time import parse_utc
+
+    from e2e.evidence import DecisionWorld
+
+    assert interrupt_hold("rollback_failed") == ROLLBACK_FAILED
+    assert interrupt_hold("authorization") == ""
+    note = "[agent:deployment] rollback_failed: rollback did not verify"
+    assert rollback_marked(note)
+    assert not rollback_marked("[agent:deployment] rolled_back: verified")
+
+    change_id = "a" * 32
+    user_id = "b" * 32
+    ci_id = "c" * 32
+    thread = "SYN-E2E-E2E-abcdef12-CHG-1"
+    moment = parse_utc("2026-10-23 00:00:00")
+
+    class _Client:
+        def __init__(self, journal: str) -> None:
+            self.journal = journal
+
+        def get_records(self, table: str, **_kwargs: object) -> list[dict[str, str]]:
+            if table == "change_request":
+                return [
+                    {
+                        "sys_id": change_id,
+                        "correlation_id": thread,
+                        "cmdb_ci": ci_id,
+                        "state": "-1",
+                        "type": "normal",
+                        "close_code": "",
+                        "closed_at": "",
+                        "start_date": "2026-10-23 00:00:00",
+                    }
+                ]
+            if table == "incident":
+                return []
+            raise AssertionError(table)
+
+        def get_table(self, table: str, **_kwargs: object) -> list[dict[str, str]]:
+            if table == "sysapproval_approver":
+                return [
+                    {
+                        "sysapproval": change_id,
+                        "approver": user_id,
+                        "sys_updated_by": "syn.svc.change_authority",
+                    }
+                ]
+            if table == "sys_user":
+                return [{"sys_id": user_id, "user_name": "syn.svc.change_authority"}]
+            if table == "sys_journal_field":
+                return [{"value": self.journal}]
+            raise AssertionError(table)
+
+    world = DecisionWorld(
+        ci_index={
+            "syn-ful-inventory": {
+                "service": "SYN Order Fulfillment",
+                "schedule": "SYN Tier-2/3 Maintenance (Tue/Thu 20:00-23:00)",
+                "ci_class": "cmdb_ci_appl",
+            }
+        },
+        id_to_name={ci_id: "syn-ful-inventory"},
+    )
+
+    def ledger(journal: str, subject: str) -> Ledger:
+        return rebuild(
+            _Client(journal),
+            world,
+            ci_name="syn-ful-inventory",
+            service="SYN Order Fulfillment",
+            now=moment,
+            authority_user="syn.svc.change_authority",
+            subject_id=subject,
+        )
+
+    opened = ledger(note, "d" * 32)
+    assert opened.breaker_open
+    assert opened.readable
+    assert not ledger("[agent:deployment] rolled_back: verified", "d" * 32).breaker_open
+    assert not ledger(note, change_id).breaker_open
 
 
 def test_runtime_modules_do_not_import_test_helpers() -> None:

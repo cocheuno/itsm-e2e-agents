@@ -47,5 +47,16 @@ def limit(name: str) -> int:
     return value
 
 
+_approvals_override: bool | None = None
+
+
+def set_approvals_enabled(value: bool | None) -> None:
+    """A scenario overlay replaces the file for this process. None uses the file."""
+    global _approvals_override
+    _approvals_override = value
+
+
 def approvals_enabled() -> bool:
+    if _approvals_override is not None:
+        return _approvals_override
     return bool(autonomy()["approvals_enabled"])
