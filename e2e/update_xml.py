@@ -3,7 +3,8 @@
 Approved settings win, then an endpoint row whose text names syne2e_problem_state,
 then a manifest or history sys_id, then the two hand-made admin changes.
 A change-seed or deleted-probe name is manifest when its sys_id was not kept.
-Three platform rows that a table create or a scheduled job rewrites are platform.
+Platform rows are a table create, a scheduled job, or the PDI image's own
+customer updates. Those image rows are matched by table name or target name.
 Anything else is an orphan. Payloads are not printed.
 """
 
@@ -51,12 +52,34 @@ _CHANGE_MARKERS = (
     "syn probe",
     "syn-e2e",
 )
-# Platform rows a scheduled job or a table create rewrites. They are not the
-# two approved settings.
+# Platform rows. A table create or a scheduled job rewrites the first three.
+# The rest are the PDI image's own customer updates from 2026-11-11, matched
+# by table name or target name. They are not the two approved settings. A new
+# name that is not in this map stays an orphan.
 _PLATFORM = {
     "glide.db.instant_alter.enabled": "table create sets instant alter",
     "taxonomy.category.new_content_job_last_run": "scheduled taxonomy cursor",
+    "taxonomy.category.new_feature_alert": "platform taxonomy feature alert",
     "service-desk password reset for local servicenow": "scheduled password-reset process",
+    "demo self-service process": "platform password-reset process",
+    "default self service": "platform password-reset process",
+    "employee self-service process for local servicenow": "platform password-reset process",
+    "real time conversion for indicators": "platform performance analytics conversion rule",
+    "real time for breakdowns and jobs": "platform performance analytics conversion rule",
+    "pa ulb conversion on enable": "platform performance analytics conversion rule",
+    "disable sys_hub_flow inactive clicks": "platform removed inactive-click rule",
+    "disable par_visualization_configuration": "platform removed inactive-click rule",
+    "disable sys_hub_action_type_definition": "platform removed inactive-click rule",
+    "disable sys_pd_activity_definition": "platform removed inactive-click rule",
+    "pa_dm_delta_changes": "platform performance analytics auto flush",
+    "pa_dm_delta_task_state": "platform performance analytics auto flush",
+    "pa_cdc_transfer_changes_performance": "platform performance analytics auto flush",
+    "sysauto_dm_cdc_collector": "platform performance analytics data collection",
+    "incremental all changes snapshot": "platform performance analytics data collection",
+    "incremental daily snapshot": "platform performance analytics data collection",
+    "com.snc.pa.dm.enable.mlb": "platform performance analytics property",
+    "com.snc.pa.replication.status": "platform performance analytics property",
+    "sys_kmf_module_key_policy": "platform crypto module key policy",
 }
 
 

@@ -84,7 +84,11 @@ The fix catalog supplies every plan. The agents do not write a free-form impleme
 
 ## Shared instance
 
-A second project writes to this PDI. Its correlation starts with `SYN-E2E-2026`, and its article short description starts with `[SYN-E2E-20261120-0256-P01]`. Its service users are `syn.svc.e2e_incident`, `syn.svc.e2e_problem`, `syn.svc.e2e_change`, and `syn.svc.e2e_approver`. This build does not modify or delete those records.
+The Personal Developer Instance was reclaimed on or before 2026-12-05. The replacement build is `glide-australia-02-11-2026__patch7w47-11-13-2026_11-18-2026_1917.zip`. `glide.buildname` and `glide.buildtag` are still absent. The other project's records and the residue from the previous instance are not on this instance. A 2026-12-06 read of the other project's markers was incidents 0, problems 0, changes 0, and articles 0.
+
+The code still treats a second project's markers as not this build. Those markers are a correlation starting with `SYN-E2E-2026` and an article short description starting with `[SYN-E2E-20261120-0256-P01]`. The service-user names from that project are `syn.svc.e2e_incident`, `syn.svc.e2e_problem`, `syn.svc.e2e_change`, and `syn.svc.e2e_approver`. This build does not modify or delete rows that carry those markers.
+
+`POST /api/sn_chg_rest/change/{sys_id}/ci` with body `{"cmdb_ci": "<ci sys_id>"}` returns HTTP 400 on this build. That probe body was not changed. The attach the affected-CI live test proved sends `cmdb_ci_sys_ids` and `association_type=affected`.
 
 Decisions read the change seed (`SYN-CHG-`, `SYN-OPEN-`, `SYN-REL-`, `SYN-INC-`) and this build only (`E2E-INC-`, `E2E-PRB-`, and a change thread `SYN-E2E-E2E-` plus 8 hex digits plus `-CHG-` and an attempt). Signal (c) stays on the change-world generator, and that list is filtered the same way. An open priority 1 or 2 check in the change authority, the same check in go/no-go, and the cap and breaker ledger use that filter when they read ServiceNow. Those three are not built yet. The other project's rows are not inputs.
 
@@ -92,9 +96,9 @@ The authority approves only a change whose correlation is this build's thread id
 
 ## Change-repository scenarios
 
-Do not run `cm-agents scenario` on this PDI. Its clean-up deletes every `SYN-` change and incident that is not seed data, including the other project's. When a gate needs a change-repository scenario, run that repository's live test with pytest, then delete only that scenario's records by their exact thread id, using this build's `delete_owned`. Do not call the change repository's `_delete_one`. Do not edit the change repository. S01 is `tests/live/test_s01.py` in the change repository, followed by `tests/live/s01_gate.py` in this repository. The marker for that run is an exact `correlation_id` of `SYN-S01-` plus 8 hex digits. Each row is read back before it is deleted. Change tasks and conflicts are deleted as children of that change. `task_ci` is removed with the change, and a row that remains fails the cleanup. An incident with that correlation is deleted the same way.
+Do not run `cm-agents scenario` on this PDI. Its clean-up deletes every `SYN-` change and incident that is not seed data. When a gate needs a change-repository scenario, run that repository's live test with pytest, then delete only that scenario's records by their exact thread id, using this build's `delete_owned`. Do not call the change repository's `_delete_one`. Do not edit the change repository. S01 is `tests/live/test_s01.py` in the change repository, followed by `tests/live/s01_gate.py` in this repository. The marker for that run is an exact `correlation_id` of `SYN-S01-` plus 8 hex digits. Each row is read back before it is deleted. Change tasks and conflicts are deleted as children of that change. `task_ci` is removed with the change, and a row that remains fails the cleanup. An incident with that correlation is deleted the same way.
 
-A full `cm-agents` teardown and seed is part of the Phase 6 gate. It sweeps `correlation_idSTARTSWITHSYN-` and would remove the other project's incidents and change. That run needs an agreed window with the other project.
+A full `cm-agents` teardown and seed is part of the Phase 6 gate. It sweeps `correlation_idSTARTSWITHSYN-`. That sweep is not part of this phase. The other project's rows are already gone, and the command still deletes every `SYN-` row that the seed filter does not keep.
 
 ## Major incident stays open
 

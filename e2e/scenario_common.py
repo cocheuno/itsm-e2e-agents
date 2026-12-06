@@ -219,6 +219,42 @@ def service_of(settings: Settings, ci_name: str) -> str:
     return str(world.ci_index.get(ci_name, {}).get("service") or "")
 
 
+def finish_owned(
+    require_before: Callable[[], None],
+    take_snapshot: Callable[[], Any],
+    work: Callable[[], None],
+    cleanup: Callable[[Any], None],
+    require_after: Callable[[], None],
+) -> None:
+    """Start from the seeded snapshot. Delete what work created on both paths.
+
+    ``require_before`` runs first. A failure there means leftovers, so work
+    and cleanup are not called. Once a snapshot exists, cleanup runs on pass
+    and on failure. When both fail, the work error is the one that propagates.
+    """
+    caught: BaseException | None = None
+    keep: Any = None
+    try:
+        require_before()
+        keep = take_snapshot()
+        work()
+    except BaseException as exc:
+        caught = exc
+    try:
+        if keep is not None:
+            cleanup(keep)
+            require_after()
+    except BaseException as exc:
+        if caught is None:
+            caught = exc
+        elif isinstance(exc, WorldError):
+            print(f"scenario cleanup failed {exc}")
+        else:
+            print(f"scenario cleanup failed {type(exc).__name__}")
+    if caught is not None:
+        raise caught
+
+
 def run_cleaned(
     settings: Settings,
     threads: list[str],
@@ -229,39 +265,27 @@ def run_cleaned(
 
     Cleanup reads sys_audit before the delete. E02 uses that same cleanup.
     A Phase 5 scenario uses this function so it gets the same assertion.
+    The delete is ``delete_owned``.
     """
     from e2e.scenario_e02 import _cleanup, _snapshot
 
     clear_hooks()
     clear_delivered()
     reset_simulator()
-    keep: dict[str, set[str]] | None = None
     correlations: list[str] = []
-    caught: BaseException | None = None
     try:
-        require_seeded(settings, label, "before")
-        keep = _snapshot(settings)
-        body(correlations)
-    except BaseException as exc:
-        caught = exc
-    try:
-        if keep is not None:
-            _cleanup(settings, threads, keep, correlations)
-            require_seeded(settings, label, "after")
-    except BaseException as exc:
-        if caught is None:
-            caught = exc
-        elif isinstance(exc, WorldError):
-            print(f"scenario cleanup failed {exc}")
-        else:
-            print(f"scenario cleanup failed {type(exc).__name__}")
+        finish_owned(
+            lambda: require_seeded(settings, label, "before"),
+            lambda: _snapshot(settings),
+            lambda: body(correlations),
+            lambda keep: _cleanup(settings, threads, keep, correlations),
+            lambda: require_seeded(settings, label, "after"),
+        )
     finally:
         pin(None)
         clear_hooks()
         clear_delivered()
         reset_simulator()
-    if caught is not None:
-        raise caught
 
 
 def require_seeded(settings: Settings, label: str, when: str) -> None:

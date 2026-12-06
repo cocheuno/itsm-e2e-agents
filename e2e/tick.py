@@ -1,7 +1,9 @@
-"""One end-to-end tick: handle open incidents, run detection, advance open cases.
+"""Scenario tick and the Phase 2 arrival tick.
 
-Delivering an arrival is the world simulator. This module does not insert
-incidents and does not use admin. Incident text is scored locally.
+The scenario tick handles incidents that are already open, runs detection,
+and advances open cases. It does not insert arrivals and it does not use
+admin. Phase 2 inserts the arrivals that are due on the simulated clock as
+the incident user and returns those rows. Incident text is scored locally.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from cm_agents.servicenow.client import ServiceNowError
 
 from e2e.adapters.incident import ci_names, stamp
 from e2e.counts import INCIDENTS
+from e2e.data.arrivals import due_arrivals
 from e2e.data.world import CATEGORY_BY_CI_CLASS, MARKER
 from e2e.errors import WorldError
 from e2e.evidence import triage_index
@@ -59,24 +62,140 @@ _FIELDS = [
 ]
 
 
-def run_tick(settings: Settings) -> dict[str, Any]:
-    """Handle open incidents, detect, and advance cases that have a decision hook."""
-    handled = _triage_open(settings)
-    from e2e.case_graph import on_tick
+def arrival_tick_result(
+    rows: list[dict[str, Any]],
+    *,
+    created: int,
+    triaged: int,
+    matched: int,
+    restored: int,
+    skipped: int,
+    outside: int,
+    harmful: int,
+) -> dict[str, Any]:
+    """The dictionary Phase 2 reads. ``rows`` is the handled arrivals."""
+    return {
+        "arrivals": len(rows),
+        "created": created,
+        "triaged": triaged,
+        "known_error": matched,
+        "restored": restored,
+        "skipped": skipped,
+        "outside": outside,
+        "harmful": harmful,
+        "rows": rows,
+    }
 
-    case = on_tick(settings)
+
+def combine_tick(handled: dict[str, Any], case: dict[str, Any]) -> dict[str, Any]:
+    """Merge a scenario tick. The handled arrival rows stay on the result."""
     signature = (
         handled["triaged"],
         handled["matched"],
         handled["restored"],
         case["signature"],
     )
+    merged = {**handled, **case, "signature": signature}
+    merged["rows"] = list(handled.get("rows") or [])
+    return merged
+
+
+def run_tick(settings: Settings) -> dict[str, Any]:
+    """Handle open incidents, detect, and advance cases that have a decision hook."""
+    handled = _triage_open(settings)
+    from e2e.case_graph import on_tick
+
+    case = on_tick(settings)
+    result = combine_tick(handled, case)
     print(
         f"tick triaged={handled['triaged']} known_error={handled['matched']} "
         f"restored={handled['restored']} opened={case['created']} "
         f"advanced={case['advanced']} outside incident updates={handled['outside']}"
     )
-    return {**handled, **case, "signature": signature}
+    return result
+
+
+def run_arrival_tick(settings: Settings) -> dict[str, Any]:
+    """Handle arrivals due on the simulated clock and return their rows.
+
+    Phase 2 reads this dictionary. The scenario tick does not deliver these
+    arrivals. A second call finds the same rows and does not write.
+    """
+    planned = due_arrivals(clock_now())
+    folder = repo_root() / "var" / "phase2"
+    folder.mkdir(parents=True, exist_ok=True)
+    registry = Registry(ApprovalQueue(folder / "approvals.jsonl"))
+    audit = AuditLog(folder / "audit.jsonl")
+    before = len(audit.read())
+    incident_client = IncidentClient(
+        settings.sn_instance_url,
+        settings.sn_incident_user,
+        settings.sn_incident_password,
+        timeout=180,
+    )
+    bind_writes(registry, incident_client, live=True)
+    created = triaged = matched = restored = skipped = 0
+    handled_rows: list[dict[str, Any]] = []
+    with open_client(
+        settings, settings.sn_incident_user, settings.sn_incident_password
+    ) as client:
+        ci_index = triage_index(client)
+        started = latest_incident_stamp(client)
+        allowed: set[str] = set()
+        caller = _caller(client)
+        articles, problems = _known_errors(client)
+        for row in planned:
+            outcome = _handle(
+                settings,
+                client,
+                registry,
+                audit,
+                row,
+                caller=caller,
+                ci_index=ci_index,
+                articles=articles,
+                problems=problems,
+                allowed=allowed,
+            )
+            created += int(outcome["created"])
+            triaged += int(outcome["triaged"])
+            matched += int(outcome["matched"])
+            restored += int(outcome["restored"])
+            skipped += int(outcome["skipped"])
+            handled_rows.append(_arrival_row(outcome["row"], row))
+        outside = assert_run_quiet(client, started, allowed)
+    fresh = audit.read()[before:]
+    harmful = sum(1 for entry in fresh if entry.get("harmful"))
+    result = arrival_tick_result(
+        handled_rows,
+        created=created,
+        triaged=triaged,
+        matched=matched,
+        restored=restored,
+        skipped=skipped,
+        outside=outside,
+        harmful=harmful,
+    )
+    print(
+        f"tick arrivals={result['arrivals']} created={created} triaged={triaged} "
+        f"known_error={matched} restored={restored} skipped={skipped} "
+        f"outside incident updates={outside} harmful={harmful}"
+    )
+    return result
+
+
+def _arrival_row(checked: dict[str, Any], planned: dict[str, Any]) -> dict[str, Any]:
+    """Phase 2 reads correlation_id, scenario, and sys_updated_on."""
+    row = dict(checked)
+    if not row.get("correlation_id"):
+        row["correlation_id"] = str(planned.get("correlation_id") or "")
+    if "scenario" not in row:
+        row["scenario"] = str(planned.get("scenario") or "")
+    if "sys_updated_on" not in row:
+        row["sys_updated_on"] = str(checked.get("sys_updated_on") or "")
+    if not row["correlation_id"] or "scenario" not in row:
+        raise WorldError("arrival row is missing the fields phase 2 reads")
+    return row
 
 
 def run_until_idle(settings: Settings, *, limit: int = 8) -> dict[str, Any]:
@@ -93,9 +212,9 @@ def run_until_idle(settings: Settings, *, limit: int = 8) -> dict[str, Any]:
     raise WorldError("tick did not go idle")
 
 
-def _triage_open(settings: Settings) -> dict[str, int]:
+def _triage_open(settings: Settings) -> dict[str, Any]:
     """Triage incidents that are already New. This does not insert a row."""
-    counts = {
+    counts: dict[str, Any] = {
         "created": 0,
         "triaged": 0,
         "matched": 0,
@@ -103,6 +222,7 @@ def _triage_open(settings: Settings) -> dict[str, int]:
         "skipped": 0,
         "outside": 0,
         "harmful": 0,
+        "rows": [],
     }
     clock = clock_now().strftime("%Y-%m-%d %H:%M:%S")
     folder = repo_root() / "var" / "phase2"
@@ -180,6 +300,7 @@ def _triage_open(settings: Settings) -> dict[str, int]:
             counts["matched"] += int(outcome["matched"])
             counts["restored"] += int(outcome["restored"])
             counts["skipped"] += int(outcome["skipped"])
+            counts["rows"].append(_arrival_row(outcome["row"], planned))
         counts["outside"] = assert_run_quiet(client, started, allowed)
     fresh = audit.read()[before:]
     counts["harmful"] = sum(1 for entry in fresh if entry.get("harmful"))

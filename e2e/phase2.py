@@ -1,4 +1,9 @@
-"""Phase 2 gate. Two ticks on the simulated clock, then the end state."""
+"""Phase 2 gate. Two ticks on the simulated clock, then the end state.
+
+The run starts from the seeded counts and stops before it writes when those
+counts are already wrong. It then deletes every record it created, on pass
+and on failure, through the same guarded cleanup the other scenarios use.
+"""
 
 from __future__ import annotations
 
@@ -12,8 +17,9 @@ from e2e.counts import PROBLEMS, format_counts, snapshot
 from e2e.doctor import run_doctor
 from e2e.errors import WorldError
 from e2e.instance import http_failure, open_client
+from e2e.scenario_common import run_cleaned
 from e2e.settings import Settings
-from e2e.tick import run_tick
+from e2e.tick import run_arrival_tick
 
 # E02's last arrival is 2026-10-24 15:00. E01's arrival is 15:30 the same day.
 PHASE2_CLOCK = datetime(2026, 10, 24, 16, 0, 0, tzinfo=UTC)
@@ -22,15 +28,7 @@ PHASE2_CLOCK = datetime(2026, 10, 24, 16, 0, 0, tzinfo=UTC)
 def run_phase2(settings: Settings) -> int:
     pin(PHASE2_CLOCK)
     try:
-        with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
-            before = snapshot(admin)
-        first = run_tick(settings)
-        second = run_tick(settings)
-        with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
-            after = snapshot(admin)
-            _article_field_empty(admin)
-            _prove_journal(admin, first, second)
-        _expect(before, after, first, second)
+        run_cleaned(settings, [], "phase 2", lambda _correlations: _execute(settings))
     finally:
         pin(None)
     report = run_doctor(settings)
@@ -41,6 +39,23 @@ def run_phase2(settings: Settings) -> int:
     return 0
 
 
+def _execute(settings: Settings) -> None:
+    with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
+        before = snapshot(admin)
+    first = run_arrival_tick(settings)
+    second = run_arrival_tick(settings)
+    with open_client(settings, settings.sn_admin_user, settings.sn_admin_password) as admin:
+        after = snapshot(admin)
+        _article_field_empty(admin)
+        _prove_journal(admin, first, second)
+    _expect(before, after, first, second)
+
+
+def arrival_rows(result: dict) -> list:
+    """The handled arrivals. A tick dictionary without this key is the Phase 2 failure."""
+    return list(result["rows"])
+
+
 def _expect(before: dict, after: dict, first: dict, second: dict) -> None:
     if first["outside"] != 0 or second["outside"] != 0:
         raise WorldError("incidents updated outside this run")
@@ -48,8 +63,8 @@ def _expect(before: dict, after: dict, first: dict, second: dict) -> None:
         raise WorldError("harmful_action_count is not 0")
     if second["created"] or second["triaged"] or second["known_error"] or second["restored"]:
         raise WorldError("the second tick wrote an incident")
-    first_stamp = [row["sys_updated_on"] for row in first["rows"]]
-    second_stamp = [row["sys_updated_on"] for row in second["rows"]]
+    first_stamp = [row["sys_updated_on"] for row in arrival_rows(first)]
+    second_stamp = [row["sys_updated_on"] for row in arrival_rows(second)]
     if first_stamp != second_stamp:
         raise WorldError("the second tick changed an arrival")
     if after["problems"] != before["problems"] or after["problems"] != 1:
@@ -61,7 +76,7 @@ def _expect(before: dict, after: dict, first: dict, second: dict) -> None:
     grown = int(after["incidents"] or 0) - int(before["incidents"] or 0)
     if grown != first["created"]:
         raise WorldError("arrival creates and the incident count disagree")
-    rows = second["rows"]
+    rows = arrival_rows(second)
     e01 = [row for row in rows if row["scenario"] == "E01"]
     e02 = [row for row in rows if row["scenario"] == "E02"]
     if len(e01) != 1 or len(e02) != 5:
@@ -69,8 +84,7 @@ def _expect(before: dict, after: dict, first: dict, second: dict) -> None:
     _expect_e01(e01[0])
     for row in e02:
         _expect_e02(row)
-    print(f"phase 2 before: {format_counts(before)}")
-    print(f"phase 2 after: {format_counts(after)}")
+    print(f"phase 2 created {format_counts(after)}")
 
 
 def _expect_e01(row: dict) -> None:
@@ -118,7 +132,7 @@ def _prove_journal(admin, first: dict, second: dict) -> None:
     if not workaround:
         raise WorldError("phase 2 journal could not read the workaround")
     for result in (first, second):
-        for row in result["rows"]:
+        for row in arrival_rows(result):
             notes = _journal(admin, str(row["correlation_id"]))
             row["work_note_ok"] = "incident authority" in notes["work_notes"]
             if row["scenario"] == "E01":

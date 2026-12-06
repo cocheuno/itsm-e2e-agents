@@ -3,10 +3,16 @@
 The caller passes sys_ids. Each row is read again. A row is deleted only when
 it carries this build's marker or its sys_id is in a manifest. The markers are
 ``e2e-``, ``syn-e2e``, ``syne2e``, and ``u_syn_e2e``, plus an exact
-``correlation_id`` of ``SYN-S01-`` and 8 hex digits. A mention of that thread
-in another field is not a marker. ``SYN-PROBE`` is not a marker. A child row
-with no marker of its own is deleted only when its parent was read again and
-is owned, and the child points at that parent. A query result is not enough.
+``correlation_id`` of ``SYN-S01-``, ``SYN-S02-``, or ``SYN-PROBE-CI-`` and 8
+hex digits. A mention of that thread in another field is not a marker.
+``SYN-PROBE`` text is not a marker. A discover user is owned only when
+``user_name`` is ``syn.probe.approver``, ``syn.probe.incident``, or
+``syn.probe.problem`` and ``first_name`` is ``SYN-PROBE``. A discover probe
+record is owned only when ``short_description`` or ``value`` starts with
+``SYN-PROBE`` and a space. A correlation of ``SYN-PROBE-approval`` is not
+enough. A child row with no marker of its own is deleted only when its
+parent was read again and is owned, and the child points at that parent. A
+query result is not enough.
 """
 
 from __future__ import annotations
@@ -22,8 +28,13 @@ from e2e.errors import WorldError
 from e2e.paths import manifest_path, repo_root
 
 _MARKERS = ("e2e-", "syn-e2e", "syne2e", "u_syn_e2e")
-# This build's S01 replacement. Exact correlation only. A mention in another field is not enough.
-_S01_THREAD = re.compile(r"SYN-S01-[0-9a-f]{8}\Z")
+# Exact correlation only. A mention in another field is not enough.
+_OWNED_THREAD = re.compile(r"SYN-(?:S01|S02|PROBE-CI)-[0-9a-f]{8}\Z")
+_DISCOVER_USERS = frozenset(
+    {"syn.probe.approver", "syn.probe.incident", "syn.probe.problem"}
+)
+# Discover's own probe text. A mention later in the field is not enough.
+_DISCOVER_PROBE_PREFIX = "SYN-PROBE "
 _MANIFEST: set[str] | None = None
 Parent = tuple[str, str, tuple[str, ...]]
 
@@ -99,9 +110,28 @@ def _owned(row: dict[str, Any], sys_id: str, manifest: set[str]) -> bool:
     if sys_id.lower() in manifest:
         return True
     correlation = row.get("correlation_id")
-    if isinstance(correlation, str) and _S01_THREAD.fullmatch(correlation):
+    if isinstance(correlation, str) and _OWNED_THREAD.fullmatch(correlation):
+        return True
+    if _discover_probe_user(row):
+        return True
+    if _discover_probe_record(row):
         return True
     return any(marker in _blob(row).lower() for marker in _MARKERS)
+
+
+def _discover_probe_user(row: dict[str, Any]) -> bool:
+    return (
+        str(row.get("first_name") or "") == "SYN-PROBE"
+        and str(row.get("user_name") or "") in _DISCOVER_USERS
+    )
+
+
+def _discover_probe_record(row: dict[str, Any]) -> bool:
+    for field in ("short_description", "value"):
+        text = row.get(field)
+        if isinstance(text, str) and text.startswith(_DISCOVER_PROBE_PREFIX):
+            return True
+    return False
 
 
 def _child_of(row: dict[str, Any], fields: tuple[str, ...], parent_id: str) -> bool:

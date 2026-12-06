@@ -2671,8 +2671,7 @@ def _cleanup(client: ServiceNowClient) -> None:
             ("incident", f"short_descriptionSTARTSWITH{marker}^ORcorrelation_idSTARTSWITH{marker}"),
             ("problem", f"short_descriptionSTARTSWITH{marker}^ORcorrelation_idSTARTSWITH{marker}"),
         ):
-            _delete_where(client, table, query)
-        _delete_where(client, "sys_journal_field", f"valueLIKE{marker}")
+            _delete_probes(client, table, query)
     changes = _safe_rows(
         client,
         "change_request",
@@ -2703,6 +2702,7 @@ def _cleanup(client: ServiceNowClient) -> None:
             parent=(*parent, ("change_request", "parent")),
         )
         _delete_where(client, "task_ci", f"task={change_id}", parent=(*parent, ("task",)))
+        _delete_journals(client, "change_request", change_id)
         _delete_where(
             client,
             "conflict",
@@ -2810,6 +2810,30 @@ def _safe_rows(
         return client.get_table(table, query=query, fields=fields, limit=50)
     except ServiceNowError:
         return []
+
+
+def _delete_probes(client: ServiceNowClient, table: str, query: str) -> None:
+    for row in _safe_rows(client, table, query, ["sys_id"]):
+        sys_id = str(row.get("sys_id") or "")
+        if not sys_id:
+            continue
+        _delete_journals(client, table, sys_id)
+        _delete_id(client, table, sys_id)
+
+
+def _delete_journals(client: ServiceNowClient, table: str, sys_id: str) -> None:
+    """Delete journal rows for one owned record.
+
+    A platform approval line names the probe user in the middle of the text.
+    That mention is not a marker. The row is removed only as a child of the
+    record just read.
+    """
+    _delete_where(
+        client,
+        "sys_journal_field",
+        f"element_id={sys_id}",
+        parent=(table, sys_id, ("element_id",)),
+    )
 
 
 def _delete_where(

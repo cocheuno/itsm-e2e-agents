@@ -2,6 +2,14 @@
 
 Phase 0 probes for the end-to-end workflow. API paths are relative to the instance. Secrets and the instance host are omitted. Probe rows use the SYN-PROBE marker and are deleted before the command returns.
 
+## Instance
+
+The Personal Developer Instance was reclaimed on or before 2026-12-05. `glide.buildname` and `glide.buildtag` are absent. `glide.war` on this instance is `glide-australia-02-11-2026__patch7w47-11-13-2026_11-18-2026_1917.zip` (Australia patch 7). The previous instance reported `glide-australia-02-11-2026__patch3-05-25-2026_06-12-2026_1106.zip`.
+
+The other project's records and the residue from the previous instance are not on this instance. A read on 2026-12-06 of the other project's markers was incidents 0, problems 0, changes 0, and articles 0. Doctor printed `shared instance: no writes by the other project in the last 60 minutes`.
+
+`POST /api/sn_chg_rest/change/{sys_id}/ci` with body `{"cmdb_ci": "<ci sys_id>"}` returns HTTP 400 on this instance. The change-repository probe was not edited. The attach proved by `tests/live/test_affected_ci.py` sends `cmdb_ci_sys_ids` and `association_type=affected`.
+
 ## Email gate
 
 glide.email.smtp.active is false and no active email account exists.
@@ -1242,9 +1250,11 @@ The incident user read 200 incidents whose correlation starts with `PMSYNTH`. No
 
 ## Shared PDI
 
-A second project also writes to this instance. Its marker is the correlation `SYN-E2E-20261120-0256` and the article short description prefix `[SYN-E2E-20261120-0256-P01]`. The service users `syn.svc.e2e_incident`, `syn.svc.e2e_problem`, `syn.svc.e2e_change`, and `syn.svc.e2e_approver` exist, each with web service access only.
+The inventory below is the previous instance, which was reclaimed on or before 2026-12-05. Those records, those four service users, and the repair residue are not on this instance. On 2026-12-06 the other project's marker counts were incidents 0, problems 0, changes 0, and articles 0.
 
-The footprint that is not this build:
+On the previous instance, a second project also wrote to the PDI. Its marker was the correlation `SYN-E2E-20261120-0256` and the article short description prefix `[SYN-E2E-20261120-0256-P01]`. The service users `syn.svc.e2e_incident`, `syn.svc.e2e_problem`, `syn.svc.e2e_change`, and `syn.svc.e2e_approver` existed, each with web service access only.
+
+The footprint on that instance, which was not this build:
 
 - 238 incidents, correlation exactly `SYN-E2E-20261120-0256`, created by the PDI admin account. 194 were created on 2026-11-20, state 7, active false. 44 were created on 2026-12-01, state 6, active true. States 1 and 2 were 0. `syn.svc.e2e_incident` created none of these rows.
 - One problem, PRB0040069, state 107, correlation `SYN-E2E-20261120-0256-P01`, created 2026-11-30 16:59:30 by `syn.svc.e2e_problem`. Known error is true. The short description starts with `[SYN-E2E-20261120-0256-P01]`.
@@ -1359,7 +1369,7 @@ E08 asserts, from `sys_created_by` and `sys_audit`, that the authority user crea
 
 ## Other project's users
 
-These four users were only read. Nothing on them was changed. Approval-group membership:
+These four users were on the previous instance. They are not on this instance. The read below is that earlier read. Nothing on them was changed. Approval-group membership:
 
 - `syn.svc.e2e_incident`: Conditional Script Writer.
 - `syn.svc.e2e_problem`: Conditional Script Writer.
@@ -1457,7 +1467,7 @@ The approval row stayed `requested`, the approver was unchanged, and there was n
 
 ## Other project's users set inactive
 
-Before the change, on 2026-12-01, all four were `active=true` and `locked_out=false`.
+This table is the previous instance. Those four users are not on this instance. Before the change, on 2026-12-01, all four were `active=true` and `locked_out=false`.
 
 | User | Direct roles | Groups |
 |---|---|---|
@@ -1530,7 +1540,7 @@ Delete of `kb_knowledge_base` returned HTTP 403. Both delete ACLs have `admin_ov
 
 ## Phase 4 probe knowledge base residue
 
-The base is still on the instance. Name `E2E-PROBE Known Errors`, `sys_id` `3735b12fc3705710aef2be1d05013100`, `active=false`. A later delete, as admin, returned HTTP 403. `kb_knowledge` articles on it: 0. The out-of-box Known Error base was not modified. Its can-read link count is still 1.
+The base below was on the previous instance. The reclaim removed it, along with the other residue from that instance. It is not on this instance. Name `E2E-PROBE Known Errors`, `sys_id` `3735b12fc3705710aef2be1d05013100`, `active=false`. A later delete, as admin, returned HTTP 403. `kb_knowledge` articles on it: 0. The out-of-box Known Error base was not modified. Its can-read link count is still 1.
 
 The access rules are gone. `kb_uc_can_read_mtom`, `kb_uc_cannot_read_mtom`, `kb_uc_can_contribute_mtom`, and `kb_uc_cannot_contribute_mtom` for this base each returned 0. No `user_criteria` row is named with `E2E-PROBE`. The data policy is gone: `sys_data_policy2` with `E2E-PROBE` in the short description returned 0. No category has this base as `parent_id`. The instance has 32 `kb_category` rows in total, and none of them belong to this base.
 
