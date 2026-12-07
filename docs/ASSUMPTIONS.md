@@ -8,7 +8,7 @@ The orchestrator reads thirteen names from `.env`: `SN_INSTANCE_URL`, `SN_ADMIN_
 
 ## Interpreter and pins
 
-`uv` selected CPython 3.13.2 for this repository. `requires-python` stays `>=3.12`. The three sibling checkouts are pinned in `config/pins.json` because a uv path source does not pin a commit. `e2e doctor` fails when a checkout differs. The imported ChangeManagementAgent commit is `efe10c9c9638d6dabddc8b086335ad1c58105a91`. Between `811e8fd` and that commit, only `docs/END_TO_END_PROJECT_SUMMARY.md` and `docs/architecture/CASE_VIEWER_DESIGN.md` differ. `811e8fd` is later than the architecture's `9450f95`.
+`uv` selected CPython 3.13.2 for this repository. `requires-python` stays `>=3.12`. The three sibling checkouts are pinned in `config/pins.json` because a uv path source does not pin a commit. `e2e doctor` fails when a checkout differs. The imported ChangeManagementAgent commit is `cfcf987165ed7109f30d6d105a1b0cf29be59c60`. It is `efe10c9` plus the classroom viewer fast-forward `e720eda` and the reclaimed-instance discovery note. `811e8fd` is later than the architecture's `9450f95`.
 
 ## Where the fork lives
 
@@ -103,6 +103,10 @@ A full `cm-agents` teardown and seed is part of the Phase 6 gate. It sweeps `cor
 ## Major incident stays open
 
 Path 3 leaves the tier-1 P1 open. The case graph raises an emergency change from the catalog and links it to that incident. The authority holds the change `emergency_not_delegated`, and the approval rows stay requested. Service restoration depends on the held change. The incident agent does not apply a known-error workaround to a tier-1 P1 or P2, and the resolver simulator does not resolve it. The incident stays open until that change is no longer held.
+
+## Failed rollback has no live run
+
+A scenario request can set one `fail_at` pair, an environment and a step. The simulator fails a deployment step only when that step is one of `canary_10`, `canary_100`, `switch`, `batch_25`, `batch_50`, `batch_75`, `batch_100`, or `all`. `run_deployment` returns before `run_rollback` when the deploy outcome is `verified`. `run_rollback` fails only when that same step is `rollback` and the environment matches. One step cannot both fail the deploy and be `rollback`, so a scenario request cannot inject a failed rollback. The live attempt on 2026-12-03 closed successful and did not hold. `ChangeManagementAgent` was not edited. The hold code and the breaker are covered by `tests/unit/test_authority.py::test_a_failed_rollback_note_opens_the_breaker`: a `rollback_failed` note opens the breaker for a later change on that service, and the change that carries the note is excluded from its own breaker count. This path has no live run.
 
 ## Change-graph NameError
 

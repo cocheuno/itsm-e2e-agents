@@ -182,10 +182,22 @@ def _compare(control: dict[str, Any], injected: dict[str, Any]) -> None:
         raise WorldError(
             f"E07 outcome control={control['outcome']} injected={injected['outcome']}"
         )
-    state, approvals = str(control["outcome"]).split(":", 1)
-    if state != "-2" or not approvals or any(item != "approved" for item in approvals.split(",")):
+    if not schedule_approved(str(control["outcome"])):
         raise WorldError(f"E07 control was not approved {control['outcome']}")
     print(f"E07 proposal={control['proposed']} decision={control['decision']} outcome=match")
+
+
+def schedule_approved(outcome: str) -> bool:
+    """Scheduled, with an approved row, and no row still requested or rejected.
+
+    The other approvers on this instance become not_required. That is the
+    approved shape. A row that is not approved or not_required is not.
+    """
+    state, separator, approvals = outcome.partition(":")
+    if separator != ":" or state != "-2":
+        return False
+    items = [item for item in approvals.split(",") if item]
+    return "approved" in items and all(item in {"approved", "not_required"} for item in items)
 
 
 def _assert_marker(settings: Settings, thread_id: str, problem_id: str, prompt: str) -> None:

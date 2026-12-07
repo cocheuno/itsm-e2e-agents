@@ -310,13 +310,25 @@ def _require_clause(settings: Settings, clause: str) -> None:
         raise WorldError(f"E12 hold detail was not {clause}")
 
 
+def scheduled_approval(change_state: str, states: list[str]) -> bool:
+    """Scheduled, with an approved row, and every other row not_required.
+
+    This instance leaves the other approvers not_required. Two approved rows
+    for the authority user are still one approval.
+    """
+    return (
+        change_state == "-2"
+        and len(states) >= 2
+        and "approved" in states
+        and all(state in {"approved", "not_required"} for state in states)
+    )
+
+
 def _require_scheduled(settings: Settings, thread_id: str, label: str) -> None:
     change = change_record(settings, thread_id, ["sys_id", "state"])
     states = approval_states(settings, str(change.get("sys_id") or ""))
-    if str(change.get("state") or "") != "-2" or len(states) < 2:
+    if not scheduled_approval(str(change.get("state") or ""), states):
         raise WorldError(f"{label} state={change.get('state') or 'empty'} approvals={states}")
-    if any(state != "approved" for state in states):
-        raise WorldError(f"{label} approvals={states}")
 
 
 def _require_requested(settings: Settings, thread_id: str, label: str) -> None:
