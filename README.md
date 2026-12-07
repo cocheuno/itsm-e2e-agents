@@ -1,6 +1,6 @@
 # ITSM end-to-end agents
 
-Incident, problem, and change run on one ServiceNow personal developer instance. Detection, root cause, and the change decision are code. A model proposes a mechanism and a plan. It does not approve a change.
+Incident, problem, and change run on one ServiceNow personal developer instance. Detection, root cause, and the change decision are code. A model proposes a mechanism. The fix catalog supplies every plan. It does not approve a change.
 
 Instance setup, the workstation, and `.env` are in the change repository's guide: [PDI and workstation setup](../ChangeManagementAgent/docs/setup/PDI_AND_WORKSTATION_SETUP.md). This file does not repeat those steps. Commands below use the virtualenv at `%LOCALAPPDATA%\venvs\itsm-e2e-agents`. The console script is `e2e`. Run them from this repository.
 

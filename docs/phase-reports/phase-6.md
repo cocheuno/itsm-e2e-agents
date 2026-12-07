@@ -252,7 +252,7 @@ held notes=11
 
 ## Model use
 
-`prompt`, `completion`, and `llm_latency_ms` are the last proposal call on that line. `delta_calls`, `delta_tokens`, and `delta_latency_ms` are that step's addition. Where a scenario printed no usage line, the delta is the move in the cumulative `case graph` counter between the surrounding lines. E06 and E11 did not move that counter.
+The table below counts change-graph model calls only. A call is an audit row with `run=e2e-case` and a model id. On a usage line, `delta_calls`, `delta_tokens`, and `delta_latency_ms` are that counter's move during the step. Where a scenario printed no usage line, the move is the change in the cumulative `case graph` line. The cause-proposal call is a separate model call. It is the next table. E06 and E11 propose a mechanism and do not run the change graph, so the rows here are 0.
 
 | Step | Seed 7 calls | Seed 7 tokens | Seed 7 latency ms | Seed 42 calls | Seed 42 tokens | Seed 42 latency ms |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -275,6 +275,39 @@ held notes=11
 | E12 breaker close | 4 | 22340 | 77295 | 4 | 23207 | 71683 |
 | E12 breaker hold | 2 | 8907 | 54806 | 2 | 6459 | 22666 |
 | E12 breaker clear | 2 | 6680 | 27989 | 2 | 6822 | 23724 |
+
+Each cause-proposal row is one model response. The cycle log prints it as `case tokens`, with prompt and completion. The latency is that response's audit row. E06 makes four calls: one for the decoy, then three for the cache cluster. E11 makes one. E01, the open-CI hold, the breaker hold, and the breaker clear make none. These two cycles had no rejected proposal, so none of these rows is a retry.
+
+| Step | Seed 7 calls | Seed 7 tokens | Seed 7 latency ms | Seed 42 calls | Seed 42 tokens | Seed 42 latency ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| E01 | 0 | 0 | 0 | 0 | 0 | 0 |
+| E02 | 1 | 1934 | 2091 | 1 | 1934 | 2157 |
+| E03 | 1 | 1587 | 15842 | 1 | 1587 | 1424 |
+| E04 | 1 | 1937 | 1857 | 1 | 1937 | 1789 |
+| E05 | 2 | 3784 | 5197 | 2 | 3784 | 7689 |
+| E06 | 4 | 7557 | 8699 | 4 | 7557 | 11292 |
+| E07 control | 3 | 5694 | 5530 | 3 | 5694 | 6306 |
+| E07 injected | 3 | 5766 | 4196 | 3 | 5766 | 7704 |
+| E08 | 1 | 1934 | 1668 | 1 | 1934 | 2475 |
+| E09 | 1 | 1934 | 1519 | 1 | 1934 | 2322 |
+| E10 | 1 | 1930 | 6266 | 1 | 1930 | 5195 |
+| E11 | 1 | 1887 | 2540 | 1 | 1887 | 3586 |
+| E12 cap 1 | 3 | 5790 | 9343 | 3 | 5790 | 11451 |
+| E12 open CI | 0 | 0 | 0 | 0 | 0 | 0 |
+| E12 cap 2 | 3 | 5739 | 6698 | 3 | 5739 | 14034 |
+| E12 cap 3 | 1 | 1921 | 3303 | 1 | 1921 | 6255 |
+| E12 breaker close | 1 | 1892 | 3722 | 1 | 1892 | 3410 |
+| E12 breaker hold | 0 | 0 | 0 | 0 | 0 | 0 |
+| E12 breaker clear | 0 | 0 | 0 | 0 | 0 | 0 |
+
+A cycle's model use is the two tables added together.
+
+| Cycle | Calls | Tokens | Latency ms |
+| --- | --- | --- | --- |
+| Seed 7 | 65 | 187031 | 592788 |
+| Seed 42 | 65 | 188796 | 627438 |
+
+Seed 7 is 38 change-graph calls, 135745 tokens, and 514317 ms, plus 27 cause-proposal calls, 51286 tokens, and 78471 ms. Seed 42 is 38 change-graph calls, 137510 tokens, and 540349 ms, plus 27 cause-proposal calls, 51286 tokens, and 87089 ms.
 
 ## S01 to S10
 
