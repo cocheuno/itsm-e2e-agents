@@ -28,6 +28,45 @@ _SERVICE_USERS = (
 )
 
 
+def report_held_from(source: str) -> int:
+    """List every hold note in a capture. This does not call ServiceNow.
+
+    The capture has the note text, its time, the problem number, the change
+    number, and the problem correlation. It does not have ``assigned_to``, so
+    the service-user check is not repeated.
+    """
+    from e2e.reports.metric_capture import display_path, load_capture
+
+    records, _names = load_capture(source)
+    print(f"population=metrics file {display_path(source)}")
+    print("held assignment=not captured")
+    problems = [row for row in records.get("problems") or [] if isinstance(row, dict)]
+    problems.sort(key=lambda row: (str(row.get("scenario") or ""), str(row.get("number") or "")))
+    listed = 0
+    missing_case = False
+    for problem in problems:
+        case_id = _case_label(str(problem.get("correlation") or ""))
+        if case_id == "not_in_capture":
+            missing_case = True
+        change = str(problem.get("change") or "") or "none"
+        number = str(problem.get("number") or "empty")
+        for reason, evidence, moment in _hold_notes(problem):
+            print(
+                f"held case={case_id} problem={number} "
+                f"change={change} reason={reason} time={moment or 'empty'}"
+            )
+            print("held evidence:")
+            print(evidence)
+            listed += 1
+    if missing_case:
+        print("held case_id=not in the capture")
+    print(f"held notes={listed}")
+    if listed == 0:
+        print("held notes=none in the capture")
+        return 1
+    return 0
+
+
 def report_held(settings: Settings) -> int:
     """Print every open held problem. Return 0 when each one names a hold code."""
     # Practice users cannot read sys_dictionary. This process has not run doctor.
@@ -101,6 +140,41 @@ def _notes(reader: Any, problem_id: str) -> list[dict[str, Any]]:
         )
     except ServiceNowError as exc:
         raise http_failure("held notes", exc) from None
+
+
+def _hold_notes(problem: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Every hold note on one problem: reason, evidence, time. Oldest first."""
+    found: list[tuple[str, str, str]] = []
+    for text, moment in _note_pairs(problem):
+        reason = _reason(text)
+        if not reason:
+            continue
+        found.append((moment, reason, text))
+    found.sort()
+    return [(reason, text, moment) for moment, reason, text in found]
+
+
+def _note_pairs(problem: dict[str, Any]) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for item in problem.get("note_rows") or []:
+        if isinstance(item, dict):
+            text = str(item.get("value") or "").strip()
+            moment = str(item.get("sys_created_on") or "")[:19]
+        elif isinstance(item, (list, tuple)) and item:
+            text = str(item[0] or "").strip()
+            moment = str(item[1] if len(item) > 1 else "")[:19]
+        else:
+            continue
+        if text:
+            pairs.append((text, moment))
+    return pairs
+
+
+def _case_label(correlation: str) -> str:
+    try:
+        return case_id_for(correlation)
+    except ValueError:
+        return "not_in_capture"
 
 
 def _latest_hold(notes: list[dict[str, Any]]) -> tuple[str, str, str] | None:

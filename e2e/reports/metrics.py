@@ -1,9 +1,12 @@
 """Measured metrics from one population of rows.
 
-A duration uses one clock. Mixed clocks are not measurable and produce no
-number. Count metrics and simulated-clock durations fail the report when
-they differ from the scenario script. Platform durations are reported with
-no expected value. The formulas here do not import the script's formulas.
+A duration is a mean of hours on one clock. Mixed clocks are not measurable
+and produce no number. The first incident of a problem is the earliest
+incident linked by parent or by a history line. The incident a failed change
+opens is not that incident. Count metrics and simulated-clock durations fail
+the report when they differ from the scenario script. Platform durations are
+reported with no expected value. The formulas here do not import the script's
+formulas.
 """
 
 from __future__ import annotations
@@ -22,7 +25,6 @@ from e2e.scenario_records import THREAD_ID
 from e2e.settings import Settings
 
 _FMT = "%Y-%m-%d %H:%M:%S"
-_HISTORY = re.compile(r"E2E-HISTORY\s+(\S+)")
 _CONFIRMED = re.compile(r"Decision confirmed\. Mechanism ([a-z0-9_]+)\.")
 _SIGNAL = re.compile(r"^Signal [abcd]: (\S+)\.$")
 _THREAD_HEX = re.compile(r"^SYN-E2E-E2E-([0-9a-f]{8})-CHG-[1-9][0-9]*$")
@@ -65,6 +67,7 @@ def report_metrics(settings: Settings, source: str | None = None) -> int:
         records = read_population(settings)
         expected = seed_expected()
         print("population=records still in ServiceNow")
+    print("duration unit=hours")
     measured = measure_records(records)
     bad = failures(measured, expected)
     for key in _KEYS:
@@ -323,7 +326,9 @@ def _format_clock(value: dict[str, Any]) -> str:
         if reason:
             parts.append(f"reason={reason}")
         return " ".join(parts)
-    text = f"{value.get('value')} clock={clock}" if clock else str(value.get("value"))
+    text = f"{value.get('value')} hours"
+    if clock:
+        text = f"{text} clock={clock}"
     if reason:
         text = f"{text} reason={reason}"
     return text
@@ -426,16 +431,50 @@ def _restore(incidents: list[dict[str, Any]]) -> dict[str, Any]:
     return _summarize(pairs, mixed)
 
 
-def _links(problem: dict[str, Any], incidents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _history_keys(problem: dict[str, Any]) -> set[str]:
+    """Incident numbers and correlation ids named by E2E-HISTORY lines."""
+    keys: set[str] = set()
+    for item in problem.get("notes") or []:
+        for line in str(item).splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("E2E-HISTORY "):
+                continue
+            parts = stripped.split()
+            keys.update(part for part in parts[1:3] if part)
+    return keys
+
+
+def _linked(number: str, named: set[str], row: dict[str, Any]) -> bool:
+    parent = str(row.get("parent") or "")
+    incident = str(row.get("number") or "")
+    correlation = str(row.get("correlation") or "")
+    if number and parent == number:
+        return True
+    if incident and incident in named:
+        return True
+    return bool(correlation and correlation in named)
+
+
+def _first_incident(
+    problem: dict[str, Any], incidents: list[dict[str, Any]]
+) -> tuple[dict[str, Any] | None, bool]:
+    """Earliest linked incident, and whether a deployment incident was set aside.
+
+    A failed change opens a deployment incident after the problem exists.
+    That incident is parent-linked and it is not the first incident.
+    """
     number = str(problem.get("number") or "")
-    named = set(_HISTORY.findall("\n".join(str(item) for item in problem.get("notes") or [])))
-    linked = []
+    named = _history_keys(problem)
+    chosen: list[dict[str, Any]] = []
+    saw_deployment = False
     for row in incidents:
-        parent = str(row.get("parent") or "")
-        incident = str(row.get("number") or "")
-        if (number and parent == number) or (incident and incident in named):
-            linked.append(row)
-    return linked
+        if not _linked(number, named, row):
+            continue
+        if THREAD_ID.fullmatch(str(row.get("correlation") or "")):
+            saw_deployment = True
+            continue
+        chosen.append(row)
+    return _earliest(chosen), saw_deployment
 
 
 def _earliest(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -456,8 +495,10 @@ def _problem_span(
     pairs: list[tuple[str, float]] = []
     mixed = ""
     for problem in problems:
-        earliest = _earliest(_links(problem, incidents))
+        earliest, saw_deployment = _first_incident(problem, incidents)
         if earliest is None:
+            if saw_deployment and not mixed:
+                mixed = "a deployment incident is not the first incident of the problem"
             continue
         pair, reason = _one_pair(
             earliest.get("opened_at"),
@@ -538,8 +579,10 @@ def _fix_span(
         problem = by_number.get(str(change.get("problem") or ""))
         if problem is None:
             continue
-        earliest = _earliest(_links(problem, incidents))
+        earliest, saw_deployment = _first_incident(problem, incidents)
         if earliest is None:
+            if saw_deployment and not mixed:
+                mixed = "a deployment incident is not the first incident of the problem"
             continue
         pair, reason = _one_pair(
             earliest.get("opened_at"),

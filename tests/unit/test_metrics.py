@@ -1,10 +1,12 @@
 """Metric formulas on hand-made rows, and the scenario script's own arithmetic."""
 
 import copy
+import json
 from pathlib import Path
 
 from e2e.data.scenario_script import FULL_RUN
 from e2e.data.script_metrics import run_expected, seed_expected
+from e2e.reports.held import report_held_from
 from e2e.reports.metric_capture import load_capture, set_metrics_path, store_case
 from e2e.reports.metrics import failures, format_value, measure_records, outcomes_from
 
@@ -31,6 +33,47 @@ def test_two_simulated_incidents_restore_in_a_mean_of_three_hours() -> None:
     assert empty["auto_approval_rate"] is None
     assert empty["recurrence_rate"] is None
     assert empty["held_cases_by_reason"] == {}
+
+
+def test_a_later_deployment_incident_is_not_the_first() -> None:
+    measured = measure_records(
+        {
+            "problems": [
+                {
+                    "number": "PRB1",
+                    "created_at": "2026-12-07 17:32:17",
+                    "created_clock": "platform",
+                    "notes": ["E2E-HISTORY INC0001 E2E-INC-first"],
+                }
+            ],
+            "incidents": [
+                {
+                    "number": "INC0001",
+                    "correlation": "E2E-INC-first",
+                    "parent": "PRB1",
+                    "opened_at": "2026-10-20 15:00:00",
+                    "opened_clock": "simulated",
+                    "state": "6",
+                },
+                {
+                    "number": "INC0099",
+                    "correlation": "SYN-E2E-E2E-abcdef12-CHG-1",
+                    "parent": "PRB1",
+                    "opened_at": "2026-12-07 17:34:34",
+                    "opened_clock": "platform",
+                    "state": "1",
+                },
+            ],
+        }
+    )
+    span = measured["time_first_incident_to_problem"]
+    assert span["status"] == "not_measurable"
+    assert span["clock"] == "mixed"
+    assert span["value"] is None
+    text = format_value(span)
+    assert "simulated" in text
+    assert "platform" in text
+    assert "-" not in text
 
 
 def test_a_mixed_clock_restore_is_not_measurable() -> None:
@@ -265,6 +308,46 @@ def test_a_capture_file_round_trip_skips_a_torn_line(tmp_path: Path, capsys) -> 
     set_metrics_path(str(tmp_path))
     assert path.read_text(encoding="utf-8") == ""
     set_metrics_path(None)
+
+
+def test_a_capture_lists_every_hold_note(tmp_path: Path, capsys) -> None:
+    path = tmp_path / "run.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "scenario": "E03",
+                "problems": [
+                    {
+                        "number": "PRB1",
+                        "state": "107",
+                        "change": "",
+                        "correlation": "E2E-PRB-abcdef12aaaaaaaa",
+                        "note_rows": [
+                            ["Hold rca_unconfirmed.\nSignal a: none.", "2026-10-01 00:00:00"],
+                            ["Hold emergency_not_delegated.", "2026-10-01 01:00:00"],
+                        ],
+                    }
+                ],
+                "incidents": [],
+                "articles": [],
+                "changes": [],
+                "decisions": [],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    code = report_held_from(str(path))
+    printed = capsys.readouterr().out
+    assert code == 0
+    assert "Users" not in printed
+    assert "held assignment=not captured" in printed
+    assert "reason=rca_unconfirmed" in printed
+    assert "reason=emergency_not_delegated" in printed
+    assert "Signal a: none." in printed
+    assert "change=none" in printed
+    assert "depends_on_person" not in printed
+    assert "held notes=2" in printed
 
 
 def test_the_two_metric_modules_do_not_share_a_formula() -> None:

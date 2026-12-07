@@ -1,8 +1,8 @@
 # Phase 6
 
-The gate ran twice from a teardown. Seed 7 wall time was 5188.6 seconds. Seed 42 wall time was 5135.7 seconds. The gate started at 2026-12-07T09:25:13-06:00 and ended at 2026-12-07T12:17:17-06:00. Both cycles finished `e2e scenario run all --export --metrics` with exit 0, restored the seeded counts, and printed `metrics agree`. The world was left on the seed-42 load. Nothing was pushed. Pins are unchanged: ChangeManagementAgent `cfcf987165ed7109f30d6d105a1b0cf29be59c60`, itscm-451z-agent `a0a0ad345b5f988be0f8300ece5af1f5891ed074`, pm-agent-e2e `5a8c995c3c9a92221716859f5ca17fe1e5c2ec04`. The NameError in `ChangeManagementAgent` stays open. No formula and no expected value was edited after the live comparison.
+The gate ran twice from a teardown. Seed 7 wall time was 5188.6 seconds. Seed 42 wall time was 5135.7 seconds. The gate started at 2026-12-07T09:25:13-06:00 and ended at 2026-12-07T12:17:17-06:00. Both cycles finished `e2e scenario run all --export --metrics` with exit 0, restored the seeded counts, and printed `metrics agree`. The world was left on the seed-42 load. Nothing was pushed. Pins are unchanged: ChangeManagementAgent `cfcf987165ed7109f30d6d105a1b0cf29be59c60`, itscm-451z-agent `a0a0ad345b5f988be0f8300ece5af1f5891ed074`, pm-agent-e2e `5a8c995c3c9a92221716859f5ca17fe1e5c2ec04`. The NameError in `ChangeManagementAgent` stays open.
 
-One duration does not match. `time_first_incident_to_problem` is not measurable on the expected side. The measured side printed a platform-clock mean and the mixed-clock reason. The command did not fail, because a not-measurable expected value is not a mismatch under the approved rule. Both values are below. The count metrics match on both seeds.
+The measured side of `time_first_incident_to_problem` was wrong. It averaged the deployment incident a failed change opens after the problem already exists. The expected side was not changed. The cycles were not rerun. Both capture files were recomputed with `e2e report metrics --from`. Every count metric still matches. Every duration is on one clock, or not measurable on both sides, and no duration prints a number from two clocks. Durations are hours. The command output is below.
 
 ## What the metrics command does
 
@@ -10,31 +10,73 @@ Each scenario captures its rows at the export hook, before that scenario's clean
 
 Expected values come from `e2e/data/scenario_script.py` through `e2e/data/script_metrics.py`. The script states, per scenario, which clusters detection should open, which cause is confirmed, which change is approved, rejected, or held and for which reason, which change closes successful or unsuccessful, and whether the problem closes. The eight-ticket decoy is an expected false positive. E07 contributes the control capture and the injected capture. Recall is planted clusters the script expects detection to find, divided by planted clusters. The open-flag shortcut is gone.
 
-A count metric or a simulated-clock duration that differs exits non-zero and prints both values. A platform-clock duration has no expected value and does not fail the command. A metric whose two timestamps are on different clocks prints no number when every pair is mixed, and that result does not fail the command.
+A count metric or a simulated-clock duration that differs exits non-zero and prints both values. A platform-clock duration has no expected value and does not fail the command. A duration is in hours. For `time_first_incident_to_problem`, a problem contributes a number only when its first incident and its creation time are on the same clock. If no problem qualifies, the metric is not measurable and the report prints no number. That result does not fail the command.
 
 The breaker behaviour is unchanged. It compares the platform `closed_at` with the simulated now. E12 pins the simulated clock to the stored `closed_at` in `_hold_breaker`, then pins it to that instant plus 14 days and one hour in `_approve_after_breaker`, which prints `E12 breaker cleared at <moment>`. Seed 7 printed `E12 breaker cleared at 2026-12-21 17:38:47`. Seed 42 printed `E12 breaker cleared at 2026-12-21 19:05:21`. `README.md` records this as a consequence of simulating time on a system that stamps its own.
 
 ## The five durations
 
-On a scenario capture the seeded history is dropped, so these are the scenario rows.
+Durations are hours. On a scenario capture the seeded history is dropped, so these are the scenario rows. The numbers below are the recomputed command, not a new cycle.
 
-| Metric | Ends | Clock | This gate |
+| Metric | Ends | Clock | This recompute |
 | --- | --- | --- | --- |
-| `time_to_known_error` | problem `sys_created_on`, article `sys_created_on` | both platform | measurable, no expected value |
-| `time_problem_to_change` | problem `sys_created_on`, change `sys_created_on` | both platform | measurable, no expected value |
-| `time_to_restore` | incident `opened_at`, incident `resolved_at` | simulated, then platform | not measurable, no number |
-| `time_to_permanent_fix` | incident `opened_at`, change `closed_at` | simulated, then platform | not measurable, no number |
-| `time_first_incident_to_problem` | incident `opened_at`, problem `sys_created_on` | simulated for an arrival, platform for the problem | disagreement, below |
+| `time_to_known_error` | problem `sys_created_on`, article `sys_created_on` | both platform | one clock, no expected value |
+| `time_problem_to_change` | problem `sys_created_on`, change `sys_created_on` | both platform | one clock, no expected value |
+| `time_to_restore` | that incident's `opened_at` and `resolved_at` | simulated, then platform | not measurable on both sides |
+| `time_to_permanent_fix` | the first incident's `opened_at`, change `closed_at` | simulated, then platform | not measurable on both sides |
+| `time_first_incident_to_problem` | the first incident's `opened_at`, problem `sys_created_on` | simulated, then platform | not measurable on both sides |
 
-`time_to_restore` is measurable for seeded history, both ends on the simulated clock, expected value 1.0. That population is the live read without `--from`, not the scenario capture. The scenario capture reported it as not measurable on both seeds, and the expected side said the same. No number was printed.
+`time_first_incident_to_problem` takes, for each problem, the earliest `opened_at` among incidents linked by `parent` or by an `E2E-HISTORY` line. The line names the incident number and the correlation id. The other end is the problem's `sys_created_on`. The incident a failed change opens uses the change thread as its correlation. It is parent-linked, and it is not the first incident. On these captures the history rows are the seeded incidents, and the capture drops them. The only same-clock pair the old formula kept was that deployment incident, opened after the problem on the platform clock. Seed 7's mean was `-0.0325` hours. Seed 42's mean was `-0.0381` hours. A problem contributes a number only when the first incident and the creation time are on the same clock. If the clocks differ, that problem is not measurable, the report names the clocks, and no number is printed. If no problem qualifies, the metric is not measurable. The expected side was not edited. Both recomputes are not measurable on both sides and print no number. A unit test builds one problem whose first incident is on the simulated clock and which also has a later platform-clock deployment incident. The result is not measurable, and the printed text has no negative number.
 
-`time_to_known_error` was 0.003 on seed 7 and 0.0031 on seed 42. `time_problem_to_change` was 0.0161 on seed 7 and 0.0148 on seed 42. Both are platform means. The expected side prints none.
+`time_to_restore` uses that incident's own `opened_at` and `resolved_at`. It does not substitute another incident because the clocks match. Seeded history has both on the simulated clock, expected value 1.0. That population is the live read without `--from`. A scenario arrival is mixed. The two deployment incidents in these captures are still open, so they are not restores. Both recomputes are not measurable and print no number.
 
-`time_first_incident_to_problem`, seed 7: measured `-0.0325`, clock `platform`, reason `opened_at is the simulated clock and sys_created_on is the platform clock`. Expected status `not_measurable`, clock `mixed`, reason `incident opened_at is simulated and problem sys_created_on is the platform clock`.
+`time_to_known_error` joins the problem's `sys_created_on` to the article's `sys_created_on` by the article's problem number. Both fields are the platform clock. `time_problem_to_change` joins the problem's `sys_created_on` to the change's `sys_created_on` by the change's problem. Both are the platform clock. Neither formula picks a pair because the clocks agree. Seed 7: known error 0.003 hours, problem to change 0.0161 hours. Seed 42: known error 0.0031 hours, problem to change 0.0148 hours. The expected side prints none.
 
-Seed 42: measured `-0.0381` on the same platform clock, with the same reason. Expected status `not_measurable`, clock `mixed`, same expected reason.
+`time_to_permanent_fix` used the same earliest-linked incident as the old first-incident metric, so a deployment incident could have been its start. It now uses the corrected first incident, then the successful change's `closed_at`. On these captures the successful changes' first incidents are on the simulated clock and `closed_at` is the platform clock, so the metric stays not measurable and prints no number. The failed change's deployment incident is not in this metric. The old command had already printed no number for it.
 
-The measured mean is the pairs that share one clock. A deployment incident is stamped on the platform clock at both ends, so it is included. A scenario arrival is mixed, so it is left out of the mean and becomes the reason string. The expected side treats the metric as not measurable for a scenario arrival. Neither side was changed. `failures` ignores a duration unless the expected status is `number` and the expected clock is `simulated`, so the command still printed `metrics agree`.
+### Seed 7, recomputed
+
+`e2e report metrics --from reports/metrics/seed-7/run.jsonl` exited 0.
+
+```
+population=metrics file reports/metrics/seed-7/run.jsonl
+duration unit=hours
+time_to_restore measured=status=not_measurable clock=mixed reason=opened_at is the simulated clock and resolved_at is the platform clock expected=status=not_measurable clock=mixed reason=scenario arrival opened_at is simulated and resolved_at is the platform clock
+time_first_incident_to_problem measured=status=not_measurable clock=mixed reason=opened_at is the simulated clock and sys_created_on is the platform clock expected=status=not_measurable clock=mixed reason=incident opened_at is simulated and problem sys_created_on is the platform clock
+time_to_known_error measured=0.003 hours clock=platform expected=none (both ends are sys_created_on, which is the platform clock)
+time_problem_to_change measured=0.0161 hours clock=platform expected=none (both ends are sys_created_on, which is the platform clock)
+time_to_permanent_fix measured=status=not_measurable clock=mixed reason=opened_at is the simulated clock and closed_at is the platform clock expected=status=not_measurable clock=mixed reason=incident opened_at is simulated and change closed_at is the platform clock
+recurrence_rate measured=0.0 expected=0.0
+detection_precision measured=0.8125 expected=0.8125
+detection_recall measured=1.0 expected=1.0
+root_cause_accuracy measured=1.0 expected=1.0
+auto_approval_rate measured=0.6 expected=0.6
+auto_approved_failed_rate measured=0.5 expected=0.5
+held_cases_by_reason measured=autonomy_cap=2,breaker_open=1,criterion_unreadable=1,emergency_not_delegated=1,fix_failed_no_alternative=1,kill_switch=1,rca_unconfirmed=2 expected=autonomy_cap=2,breaker_open=1,criterion_unreadable=1,emergency_not_delegated=1,fix_failed_no_alternative=1,kill_switch=1,rca_unconfirmed=2
+metrics agree
+```
+
+### Seed 42, recomputed
+
+`e2e report metrics --from reports/metrics/seed-42/run.jsonl` exited 0.
+
+```
+population=metrics file reports/metrics/seed-42/run.jsonl
+duration unit=hours
+time_to_restore measured=status=not_measurable clock=mixed reason=opened_at is the simulated clock and resolved_at is the platform clock expected=status=not_measurable clock=mixed reason=scenario arrival opened_at is simulated and resolved_at is the platform clock
+time_first_incident_to_problem measured=status=not_measurable clock=mixed reason=opened_at is the simulated clock and sys_created_on is the platform clock expected=status=not_measurable clock=mixed reason=incident opened_at is simulated and problem sys_created_on is the platform clock
+time_to_known_error measured=0.0031 hours clock=platform expected=none (both ends are sys_created_on, which is the platform clock)
+time_problem_to_change measured=0.0148 hours clock=platform expected=none (both ends are sys_created_on, which is the platform clock)
+time_to_permanent_fix measured=status=not_measurable clock=mixed reason=opened_at is the simulated clock and closed_at is the platform clock expected=status=not_measurable clock=mixed reason=incident opened_at is simulated and change closed_at is the platform clock
+recurrence_rate measured=0.0 expected=0.0
+detection_precision measured=0.8125 expected=0.8125
+detection_recall measured=1.0 expected=1.0
+root_cause_accuracy measured=1.0 expected=1.0
+auto_approval_rate measured=0.6 expected=0.6
+auto_approved_failed_rate measured=0.5 expected=0.5
+held_cases_by_reason measured=autonomy_cap=2,breaker_open=1,criterion_unreadable=1,emergency_not_delegated=1,fix_failed_no_alternative=1,kill_switch=1,rca_unconfirmed=2 expected=autonomy_cap=2,breaker_open=1,criterion_unreadable=1,emergency_not_delegated=1,fix_failed_no_alternative=1,kill_switch=1,rca_unconfirmed=2
+metrics agree
+```
 
 ## Two cycles
 
@@ -76,7 +118,137 @@ Count metrics, both seeds, measured and expected:
 
 The customer-update check mapped every row. Seed 7: rows 587, manifest 544, hand-made 3, approved 2, endpoint 9, platform 29, orphan 0, `update_xml gate ok`. Seed 42: rows 665, manifest 622, hand-made 3, approved 2, endpoint 9, platform 29, orphan 0, `update_xml gate ok`. The hand-made rows are `incident.u_caused_by`. The platform rows were left in place.
 
-`e2e report held` exited 1 on both cycles with `held report found no held case`. The scenarios had already deleted the held rows. That is the report's result on a cleaned world, not a failed scenario.
+`e2e report held`, run after cleanup, exited 1 on both cycles with `held report found no held case`. The scenarios had already deleted the held rows. The same holds are listed from each capture file in the next section.
+
+## Held notes from the capture
+
+The live report reads ServiceNow after cleanup and finds nothing. `e2e report held --from <file>` reads the capture instead and lists every hold note in that cycle, including an earlier note on the same problem. The capture stores the note text, the note time, the problem number, the change number, and the problem correlation. Case id is the first 8 hex digits of that correlation. The capture does not store `assigned_to`, so the check that the problem is assigned to a service user is not repeated. The command prints `held assignment=not captured`. Both commands exited 0. Each file has 11 notes. The count metric still uses the newest hold note on a problem whose state is not 107. E03 has an earlier `rca_unconfirmed` note and a later `emergency_not_delegated` note, so the count stays at one `emergency_not_delegated` and two `rca_unconfirmed`, and this list shows all three E03 notes.
+
+### Seed 7
+
+`e2e report held --from reports/metrics/seed-7/run.jsonl`
+
+```
+population=metrics file reports/metrics/seed-7/run.jsonl
+held assignment=not captured
+held case=E2E-49a6d557 problem=PRB0040077 change=CHG0037801 reason=emergency_not_delegated time=2026-12-07 16:02:50
+held evidence:
+Hold emergency_not_delegated.
+Signal a: checkout_saturation.
+Signal b: none.
+Signal c: none.
+Signal d: False.
+Fired: a.
+held case=E2E-49a6d557 problem=PRB0040077 change=CHG0037801 reason=rca_unconfirmed time=2026-12-07 16:02:50
+held evidence:
+Hold rca_unconfirmed.
+Signal a: checkout_saturation.
+Signal b: none.
+Signal c: none.
+Signal d: False.
+Fired: a.
+held case=E2E-49a6d557 problem=PRB0040077 change=CHG0037801 reason=emergency_not_delegated time=2026-12-07 16:03:37
+held evidence:
+Hold emergency_not_delegated.
+held case=E2E-ce0d1288 problem=PRB0040079 change=CHG0037803 reason=fix_failed_no_alternative time=2026-12-07 16:10:30
+held evidence:
+Hold fix_failed_no_alternative. Change CHG0037803 failed. Catalog entry Recycle the connection pool on syn-ful-inventory.
+held case=E2E-735dcb0d problem=PRB0040080 change=none reason=rca_unconfirmed time=2026-12-07 16:13:34
+held evidence:
+Hold rca_unconfirmed.
+Signal a: none.
+Signal b: none.
+Signal c: none.
+Signal d: False.
+Fired: none.
+held case=E2E-42866cd1 problem=PRB0040085 change=CHG0037807 reason=criterion_unreadable time=2026-12-07 16:23:39
+held evidence:
+Hold criterion_unreadable. Criterion conflict_freeze_lead.
+held case=E2E-d79730ca problem=PRB0040086 change=CHG0037808 reason=kill_switch time=2026-12-07 16:25:27
+held evidence:
+Hold kill_switch.
+held case=E2E-ebcb4703 problem=PRB0040087 change=none reason=rca_unconfirmed time=2026-12-07 16:28:27
+held evidence:
+Hold rca_unconfirmed.
+Signal a: worker_not_restarted.
+Signal b: weekend_batch_lock.
+Signal c: none.
+Signal d: True.
+Fired: a, b, d.
+held case=E2E-d79730ca problem=PRB0040088 change=CHG0037810 reason=autonomy_cap time=2026-12-07 16:32:39
+held evidence:
+Hold autonomy_cap. open_auto_approved_per_ci. Changes counted: CHG0037809.
+held case=E2E-3acf860b problem=PRB0040090 change=CHG0037812 reason=autonomy_cap time=2026-12-07 16:36:25
+held evidence:
+Hold autonomy_cap. auto_approved_normal_per_service_per_7_days. Changes counted: CHG0037809, CHG0037811.
+held case=E2E-ce0d1288 problem=PRB0040091 change=CHG0037815 reason=breaker_open time=2026-12-07 16:41:35
+held evidence:
+Hold breaker_open. CHG0037813 closed unsuccessful. The window ends 2026-12-21 16:38:47.
+held notes=11
+```
+
+### Seed 42
+
+`e2e report held --from reports/metrics/seed-42/run.jsonl`
+
+```
+population=metrics file reports/metrics/seed-42/run.jsonl
+held assignment=not captured
+held case=E2E-49a6d557 problem=PRB0040093 change=CHG0039362 reason=emergency_not_delegated time=2026-12-07 17:27:45
+held evidence:
+Hold emergency_not_delegated.
+Signal a: checkout_saturation.
+Signal b: none.
+Signal c: none.
+Signal d: False.
+Fired: a.
+held case=E2E-49a6d557 problem=PRB0040093 change=CHG0039362 reason=rca_unconfirmed time=2026-12-07 17:27:45
+held evidence:
+Hold rca_unconfirmed.
+Signal a: checkout_saturation.
+Signal b: none.
+Signal c: none.
+Signal d: False.
+Fired: a.
+held case=E2E-49a6d557 problem=PRB0040093 change=CHG0039362 reason=emergency_not_delegated time=2026-12-07 17:28:27
+held evidence:
+Hold emergency_not_delegated.
+held case=E2E-ce0d1288 problem=PRB0040095 change=CHG0039364 reason=fix_failed_no_alternative time=2026-12-07 17:36:06
+held evidence:
+Hold fix_failed_no_alternative. Change CHG0039364 failed. Catalog entry Recycle the connection pool on syn-ful-inventory.
+held case=E2E-735dcb0d problem=PRB0040096 change=none reason=rca_unconfirmed time=2026-12-07 17:39:10
+held evidence:
+Hold rca_unconfirmed.
+Signal a: none.
+Signal b: none.
+Signal c: none.
+Signal d: False.
+Fired: none.
+held case=E2E-42866cd1 problem=PRB0040101 change=CHG0039368 reason=criterion_unreadable time=2026-12-07 17:50:25
+held evidence:
+Hold criterion_unreadable. Criterion conflict_freeze_lead.
+held case=E2E-d79730ca problem=PRB0040102 change=CHG0039369 reason=kill_switch time=2026-12-07 17:52:24
+held evidence:
+Hold kill_switch.
+held case=E2E-ebcb4703 problem=PRB0040103 change=none reason=rca_unconfirmed time=2026-12-07 17:55:14
+held evidence:
+Hold rca_unconfirmed.
+Signal a: worker_not_restarted.
+Signal b: weekend_batch_lock.
+Signal c: none.
+Signal d: True.
+Fired: a, b, d.
+held case=E2E-d79730ca problem=PRB0040104 change=CHG0039371 reason=autonomy_cap time=2026-12-07 17:59:12
+held evidence:
+Hold autonomy_cap. open_auto_approved_per_ci. Changes counted: CHG0039370.
+held case=E2E-3acf860b problem=PRB0040106 change=CHG0039373 reason=autonomy_cap time=2026-12-07 18:03:04
+held evidence:
+Hold autonomy_cap. auto_approved_normal_per_service_per_7_days. Changes counted: CHG0039370, CHG0039372.
+held case=E2E-ce0d1288 problem=PRB0040107 change=CHG0039376 reason=breaker_open time=2026-12-07 18:07:31
+held evidence:
+Hold breaker_open. CHG0039374 closed unsuccessful. The window ends 2026-12-21 18:05:21.
+held notes=11
+```
 
 ## Model use
 
@@ -129,7 +301,7 @@ Every change audit on these deletes was `forbidden=none`. After S09 the seeded c
 
 ## Offline suites and secrets
 
-`ruff check e2e tests` passed. `pytest tests/unit` was 160 passed in 24.55 seconds. That includes the metric formulas on hand-made populations, a mixed-clock duration that stays not measurable, and the exact change-scenario correlations.
+`ruff check e2e tests` passed. `pytest tests/unit` was 160 passed in 24.55 seconds. That includes the metric formulas on hand-made populations, a mixed-clock duration that stays not measurable, and the exact change-scenario correlations. After the first-incident correction, `ruff check e2e tests` passed again and `pytest tests/unit` was 162 passed in 19.32 seconds. The other three suites were not rerun. The cycles were not rerun.
 
 ChangeManagementAgent `pytest -m "not live"` was 174 passed, 14 deselected, in 63.86 seconds. itscm-451z-agent was 110 passed, 2 skipped, 7 warnings, in 22.81 seconds. pm-agent-e2e `unittest discover` was 17 tests, OK, in 0.072 seconds. Those three working trees were clean. `evebrin/pm-agent` was not used and not edited.
 
@@ -137,7 +309,7 @@ ChangeManagementAgent `pytest -m "not live"` was 174 passed, 14 deselected, in 6
 
 ## Definition of done
 
-- Every phase gate has passed, with the evidence in the phase reports. Not met. Phases 0 through 5 are in `docs/phase-reports/phase-0.md` through `phase-5.md`, and phase 4's reclaimed-instance record is `new-instance.md`. This phase's scenario, customer-update, secrets, and S01–S10 bullets passed. The metrics bullet is not fully met, because `time_first_incident_to_problem` does not equal its expected value. The values are in the durations section. The formulas were left as they are.
+- Every phase gate has passed, with the evidence in the phase reports. Met. Phases 0 through 5 are in `docs/phase-reports/phase-0.md` through `phase-5.md`, and phase 4's reclaimed-instance record is `new-instance.md`. This phase's scenario, customer-update, secrets, S01–S10, and metrics bullets passed. The metrics values are the recomputed command output. The cycles were not rerun for the correction.
 - E01 to E12 pass from a rebuilt PDI, twice. Met. Seed 7 and seed 42 each ran teardown, both seeds, and `e2e scenario run all`. Both scenario exits were 0. Both ended on the seeded counts. The second cycle left seed 42 loaded.
 - No run waits for a person. Every former human gate has a named replacement and a fail-closed behavior, and a test for each. Met. Both cycles and the S01–S10 pytest runs finished without a person. The replacements and their tests are in the phase 4 and phase 5 reports. This phase did not add a human step.
 - Every approval row on a workflow change was written by the authority user, and no other user can approve. Met on the evidence already recorded in phase 4 and phase 5. This phase's change audits, including E12 and every S01–S10 delete, were `forbidden=none`. This phase did not repeat the authority-only approval probe.
@@ -148,7 +320,7 @@ ChangeManagementAgent `pytest -m "not live"` was 174 passed, 14 deselected, in 6
 Phase 6's own gate:
 
 - Teardown, change seed, e2e seed, and scenario run all, twice, finishing on seed 42. Met.
-- Metrics equal ground truth in both cycles. Not met for `time_first_incident_to_problem`. Met for the seven count metrics and for the other four durations under the one-clock rule. Both commands printed `metrics agree` and exited 0.
+- Metrics equal ground truth in both cycles. Met. Both recomputes are in the durations section. Every count metric matches. `time_to_restore`, `time_first_incident_to_problem`, and `time_to_permanent_fix` are not measurable on both sides and print no number. `time_to_known_error` and `time_problem_to_change` are platform-clock hours with no expected value. Both commands printed `metrics agree` and exited 0. The cycles were not rerun.
 - The customer-update check maps every row. Met. Orphan 0 both cycles.
 - No secrets in any repository history. Met. The check is above.
 - LLM calls, tokens, and latency per scenario, and wall-clock time per cycle. Met. The tables are above.

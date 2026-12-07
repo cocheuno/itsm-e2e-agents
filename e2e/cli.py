@@ -69,7 +69,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     report = sub.add_parser("report", help="Read a report from ServiceNow")
     report_sub = report.add_subparsers(dest="report_command", required=True)
-    report_sub.add_parser("held", help="List held cases and their reason codes")
+    report_held = report_sub.add_parser("held", help="List held cases and their reason codes")
+    report_held.add_argument(
+        "--from",
+        dest="source",
+        default="",
+        help="JSONL capture from a scenario run. Omit to read ServiceNow.",
+    )
     report_case = report_sub.add_parser("case", help="Export one case for the viewer")
     report_case.add_argument("name", help="E01 through E12")
     report_case.add_argument("--out", default="reports/cases", help="Folder. Default reports/cases")
@@ -145,8 +151,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def _report(settings: Settings, args: argparse.Namespace) -> int:
     if args.report_command == "held":
-        from e2e.reports.held import report_held
+        from e2e.reports.held import report_held, report_held_from
 
+        if args.source:
+            return report_held_from(args.source)
         return report_held(settings)
     if args.report_command == "case":
         from e2e.reports.case_export import export_scenario
