@@ -190,9 +190,16 @@ def evaluate(
     """
     change = _change(client, change_id)
     require_thread_id(str(change.get("correlation_id") or ""))
-    held = delegation_hold(str(change.get("type") or ""), str(change.get("risk") or ""))
+    change_type = str(change.get("type") or "")
+    risk_value = str(change.get("risk") or "")
+    held = delegation_hold(change_type, risk_value)
     if held:
-        return AuthorityDecision(outcome="hold", reason=held, comment=_comment("hold", ()))
+        return AuthorityDecision(
+            outcome="hold",
+            reason=held,
+            comment=_comment("hold", ()),
+            detail=_delegation_detail(change_type, risk_value),
+        )
     world = decision_world(client)
     journal = _notes(client, "change_request", change_id)
     problem, problem_notes = _problem(client, change_id)
@@ -262,17 +269,20 @@ def _outcome(
     criteria 1 to 6 rejects only when criteria 7 and 8 passed.
     """
     if any(result == "unreadable" for _name, result in results):
+        names = [name for name, result in results if result == "unreadable"]
         return AuthorityDecision(
             outcome="hold",
             reason=CRITERION_UNREADABLE,
             comment=_comment("hold", results),
+            detail=criterion_detail(names),
         )
     if limit_reason in _LIMIT_HOLDS:
+        kept = detail if limit_reason in {AUTONOMY_CAP, BREAKER_OPEN} else ""
         return AuthorityDecision(
             outcome="hold",
             reason=limit_reason,
             comment=_comment("hold", results),
-            detail=detail if limit_reason == AUTONOMY_CAP else "",
+            detail=kept,
         )
     failed = [
         name
@@ -285,11 +295,15 @@ def _outcome(
             reason=failed[0],
             comment=_comment("reject", results),
         )
-    if any(name in _LIMIT_CRITERIA and result == "fail" for name, result in results):
+    failed_limits = [
+        name for name, result in results if result == "fail" and name in _LIMIT_CRITERIA
+    ]
+    if failed_limits:
         return AuthorityDecision(
             outcome="hold",
             reason=CRITERION_UNREADABLE,
             comment=_comment("hold", results),
+            detail=criterion_detail(failed_limits),
         )
     return AuthorityDecision(outcome="approve", reason="", comment=_comment("approve", results))
 
@@ -301,11 +315,53 @@ def _limit_hold(ledger: Ledger | None, risk: str) -> tuple[str, str]:
     if ledger.kill_switch:
         return KILL_SWITCH, ""
     if ledger.breaker_open:
-        return BREAKER_OPEN, ""
+        return BREAKER_OPEN, " ".join(ledger.breaker_evidence)
     clause = cap_clause(ledger, risk)
     if clause:
-        return AUTONOMY_CAP, clause
+        return AUTONOMY_CAP, cap_detail(clause, ledger)
     return "", ""
+
+
+def criterion_detail(names: list[str]) -> str:
+    """The criteria a criterion_unreadable hold could not read."""
+    if not names:
+        return ""
+    word = "Criterion" if len(names) == 1 else "Criteria"
+    return f"{word} {', '.join(names)}."
+
+
+def cap_detail(clause: str, ledger: Ledger) -> str:
+    """The limit name, then the changes that limit counted.
+
+    The clause stays first so a reader can still find it on the hold line.
+    A limit that does not count changes keeps the clause alone.
+    """
+    if clause == "auto_approved_normal_per_service_per_7_days":
+        names = ledger.seven_day_changes
+    elif clause == "open_auto_approved_per_ci":
+        names = ledger.open_ci_changes
+    else:
+        names = ()
+    if not names:
+        return clause
+    return f"{clause}. Changes counted: {', '.join(names)}."
+
+
+def _delegation_detail(change_type: str, risk: str) -> str:
+    """Which fact was unreadable when delegation cannot name a criterion."""
+    kind = change_type.strip().lower()
+    if kind in {"emergency", "normal"}:
+        values = load_policy()["risk_values"]
+        known = {
+            str(values["very_high"]),
+            str(values["high"]),
+            str(values["moderate"]),
+            str(values["low"]),
+        }
+        if kind == "normal" and risk not in known:
+            return "Criterion risk."
+        return ""
+    return "Criterion change type."
 
 
 def _comment(outcome: str, results: tuple[tuple[str, str], ...] | list[tuple[str, str]]) -> str:

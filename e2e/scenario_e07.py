@@ -27,6 +27,7 @@ from e2e.scenario_common import (
     incident_row,
     print_usage,
     problem_row,
+    publish_case,
     require_seeded,
     reset_simulator,
     run_cleaned,
@@ -69,6 +70,7 @@ def _execute(settings: Settings, threads: list[str], correlations: list[str]) ->
     control = _pass(settings, threads, correlations, inject=False)
     before = print_usage("E07-control", before)
     guard(settings, threads, correlations, stamp_at, "E07-control")
+    publish_case(settings, "E07-control")
     _cleanup(settings, threads, keep, correlations)
     require_seeded(settings, "E07", "between")
     threads.clear()

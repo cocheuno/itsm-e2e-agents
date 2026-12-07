@@ -3,7 +3,12 @@
 History incidents go through an import set with business rules off. The E01
 problem is created by the problem user and moved with the endpoint. A second
 seed skips rows that are already present. The known-error link is the article's
-source and CI. This seed does not write the problem's primary article field.
+source and CI. A change-world reseed gives that CI a new sys_id, so a ready
+known error is repointed onto the live syn-store-cdn row. This seed does not
+write the problem's primary article field. After history verifies as Resolved,
+the seed closes it. The hourly Autoclose Incidents job would otherwise close
+those rows during a later scenario, because their resolved_at is more than
+seven days before the platform clock.
 Rows a rules-on update reopens are posted again through the same import set.
 """
 
@@ -72,6 +77,7 @@ def run_seed(settings: Settings) -> int:
         base_uri = _ensure_endpoint(admin, manifest, ledger)
         problem_id = _ensure_e01(admin, settings, ledger, manifest, base_uri)
         _import_history(admin, settings, manifest, ledger, seeded, problem_id)
+        _settle_autoclose(admin, seeded)
         _sweep(admin, settings, manifest, ledger)
         save_manifest(manifest_path(), manifest)
         outside = assert_run_quiet(admin, started, e2e_incident_ids(admin))
@@ -339,21 +345,43 @@ def _ensure_e01(
     rows = admin.get_table(
         "problem",
         query=f"correlation_id={key}",
-        fields=["sys_id", "state", "known_error", "primary_known_error_article"],
+        fields=[
+            "sys_id",
+            "state",
+            "known_error",
+            "primary_known_error_article",
+            "cmdb_ci",
+        ],
         limit=2,
     )
     if len(rows) > 1:
         raise WorldError("more than one E01 problem")
-    if rows and _e01_ready(admin, rows[0]):
+    live_ci = _one(admin, "cmdb_ci", "name=syn-store-cdn")
+    stored_ci = _ref_id(rows[0].get("cmdb_ci")) if rows else ""
+    action = _known_error_action(
+        present=bool(rows),
+        ready=bool(rows) and _e01_ready(admin, rows[0]),
+        stored_ci=stored_ci,
+        live_ci=live_ci,
+    )
+    if action == "reuse":
         problem_id = str(rows[0]["sys_id"])
         _keep_record(manifest, ledger, "problem", problem_id, key)
         print("E01 problem: reused")
         return problem_id
-    if rows:
+    if action == "repoint":
+        problem_id = str(rows[0]["sys_id"])
+        _keep_record(manifest, ledger, "problem", problem_id, key)
+        _repoint_known_error(
+            settings, admin, ledger, manifest, base_uri, problem_id, live_ci
+        )
+        print("E01 problem: ci repointed")
+        return problem_id
+    if action == "refuse":
         raise WorldError(
             "E01 problem is present but is not the seeded known error. Run e2e teardown."
         )
-    ci = _one(admin, "cmdb_ci", "name=syn-store-cdn")
+    ci = live_ci
     with open_client(settings, settings.sn_problem_user, settings.sn_problem_password) as actor:
         try:
             created = actor.create_record(
@@ -392,6 +420,120 @@ def _ensure_e01(
     _keep_record(manifest, ledger, "kb_knowledge", article_id, ARTICLE_SHORT)
     print("E01 problem: state 103 known error published")
     return problem_id
+
+
+def _known_error_action(
+    *,
+    present: bool,
+    ready: bool,
+    stored_ci: str,
+    live_ci: str,
+) -> str:
+    """How a second seed treats the E01 known error.
+
+    Reuse it only when its CI sys_id is still the live syn-store-cdn row.
+    A ready known error on any other sys_id is repointed. A present row that
+    is not a ready known error is refused.
+    """
+    if not present:
+        return "create"
+    if ready and stored_ci == live_ci and len(live_ci) == 32:
+        return "reuse"
+    if ready and len(live_ci) == 32:
+        return "repoint"
+    return "refuse"
+
+
+def _repoint_known_error(
+    settings: Settings,
+    admin: ServiceNowClient,
+    ledger: Ledger,
+    manifest: dict[str, Any],
+    base_uri: str,
+    problem_id: str,
+    ci_id: str,
+) -> None:
+    """Point the seeded known error at the live CI.
+
+    A Table API write of the problem must send assigned_to. The data policy
+    rejects a CI-only write. A published article cannot be edited, so the old
+    article is removed and a new one is published on the live CI.
+    """
+    articles = admin.get_table(
+        "kb_knowledge",
+        query=(
+            f"source={problem_id}^workflow_state=published"
+            f"^short_descriptionSTARTSWITH{MARKER}"
+        ),
+        fields=["sys_id"],
+        limit=2,
+    )
+    if len(articles) != 1 or len(str(articles[0].get("sys_id") or "")) != 32:
+        raise WorldError("E01 known error article was not one published row")
+    old_article = str(articles[0]["sys_id"])
+    user_id = _user_id(admin, settings.sn_problem_user)
+    base_id = _one(admin, "kb_knowledge_base", "title=Known Error^active=true")
+    with open_client(settings, settings.sn_problem_user, settings.sn_problem_password) as actor:
+        writer = _write_problem_ci(actor, admin, problem_id, ci_id, user_id)
+        article_id = _create_article(actor, base_id, problem_id=problem_id, ci_id=ci_id)
+        _publish(actor, admin, base_uri, article_id)
+    print(f"E01 problem ci writer={writer}")
+    reason = _known_error_link_works(admin, problem_id, article_id, ci_id)
+    if reason:
+        raise WorldError(f"E01 known-error article did not link to the problem: {reason}")
+    removed = delete_owned(admin, "kb_knowledge", [old_article])
+    if removed != 1:
+        raise WorldError("E01 stale known error article was not removed")
+    _keep_record(manifest, ledger, "kb_knowledge", article_id, ARTICLE_SHORT)
+    problem = admin.get_record(
+        "problem",
+        problem_id,
+        fields=["cmdb_ci", "state", "known_error"],
+    )
+    article = _read_article(admin, article_id)
+    if _ref_id(problem.get("cmdb_ci")) != ci_id or _ref_id(article.get("cmdb_ci")) != ci_id:
+        raise WorldError("E01 known error CI did not move to syn-store-cdn")
+    if str(problem.get("state") or "") != "103" or not _truthy(problem.get("known_error")):
+        raise WorldError("E01 problem did not stay at state 103 with known_error")
+    left = admin.get_table(
+        "kb_knowledge",
+        query=(
+            f"source={problem_id}^workflow_state=published"
+            f"^short_descriptionSTARTSWITH{MARKER}"
+        ),
+        fields=["sys_id"],
+        limit=3,
+    )
+    if len(left) != 1:
+        raise WorldError("E01 known error article count was not 1 after the CI move")
+
+
+def _write_problem_ci(
+    actor: ServiceNowClient,
+    admin: ServiceNowClient,
+    problem_id: str,
+    ci_id: str,
+    user_id: str,
+) -> str:
+    """Write the CI and assigned_to. The problem user is first. A 403 uses admin."""
+    fields = {"cmdb_ci": ci_id, "assigned_to": user_id}
+    try:
+        actor.update_record("problem", problem_id, fields)
+        return "problem user"
+    except ServiceNowError as exc:
+        if exc.status_code != 403:
+            raise http_failure("E01 problem ci", exc) from None
+    try:
+        admin.update_record("problem", problem_id, fields)
+    except ServiceNowError as exc:
+        raise http_failure("E01 problem ci", exc) from None
+    return "seed account"
+
+
+def _ref_id(value: object) -> str:
+    if isinstance(value, dict):
+        return str(value.get("value") or "")
+    return str(value or "")
 
 
 def _e01_ready(admin: ServiceNowClient, row: dict[str, Any]) -> bool:
@@ -980,6 +1122,63 @@ def _note_closed_history(
     print(f"history note: lines={len(missing)}")
 
 
+def _autoclose_fields(row: dict[str, Any], closed_at: str) -> dict[str, str] | None:
+    """Move one Resolved history row to Closed, or leave a Closed row alone.
+
+    ``resolved_at`` is not sent. ``closed_at`` is sent only when the row has
+    none, so a second settle does not stamp a new close time.
+    """
+    if str(row.get("state") or "") != "6":
+        return None
+    fields = {"state": "7", "incident_state": "7", "active": "false"}
+    if not str(row.get("closed_at") or ""):
+        fields["closed_at"] = closed_at
+    return fields
+
+
+def _settle_autoclose(admin: ServiceNowClient, seeded: list[dict[str, Any]]) -> None:
+    """Close seeded history before a scenario window opens.
+
+    The platform job runs at 18 minutes past the hour and updates every
+    Resolved incident whose resolved_at is at least seven days old. That
+    write is ``sys_updated_by=system``. A scenario guard then reports those
+    rows as updates outside the run.
+    """
+    stored = _stored_incidents(admin)
+    moment = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+    settled = 0
+    for fixture in seeded:
+        correlation = str(fixture["correlation_id"])
+        current = stored.get(correlation)
+        if current is None:
+            raise WorldError(f"{correlation} was not stored")
+        fields = _autoclose_fields(current, moment)
+        if fields is None:
+            continue
+        try:
+            admin.update_record("incident", str(current["sys_id"]), fields)
+        except ServiceNowError as exc:
+            raise http_failure(f"history autoclose {correlation}", exc) from None
+        settled += 1
+    print(f"history autoclose settled {settled}", flush=True)
+    stored = _stored_incidents(admin)
+    for fixture in seeded:
+        correlation = str(fixture["correlation_id"])
+        current = stored.get(correlation)
+        if current is None:
+            raise WorldError(f"{correlation} was not stored")
+        if str(current.get("state") or "") != "7":
+            raise WorldError(f"{correlation} state {current.get('state') or 'empty'}")
+        if str(current.get("incident_state") or "") != "7":
+            raise WorldError(
+                f"{correlation} incident_state {current.get('incident_state') or 'empty'}"
+            )
+        if not _false(current.get("active")):
+            raise WorldError(f"{correlation} is still active")
+        if fixture.get("parent") == "E01" and len(str(current.get("parent") or "")) != 32:
+            raise WorldError(f"{correlation} parent was cleared")
+
+
 def _stored_incidents(admin: ServiceNowClient) -> dict[str, dict[str, Any]]:
     rows = admin.get_records(
         "incident",
@@ -995,6 +1194,7 @@ def _stored_incidents(admin: ServiceNowClient) -> dict[str, dict[str, Any]]:
             "parent",
             "opened_at",
             "close_code",
+            "closed_at",
         ],
         page_size=200,
         max_records=500,

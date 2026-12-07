@@ -360,9 +360,16 @@ def _advance(settings: Settings, reader: Any, writer: Any, case: dict[str, Any])
     thread_id = change_idempotency_key(case_id_for(case["key"]), 1)
     problem = read_problem(writer, problem_id)
     if ref_rfc(problem):
-        close_code = _close_code(settings, ref_rfc(problem))
+        change_id = ref_rfc(problem)
+        close_code, change_number = _change_close(settings, change_id)
         if close_code == "unsuccessful" and not _result.get("reopened"):
-            _failed_fix(writer, problem_id, proposed, str(info.get("ci_class") or ""))
+            _failed_fix(
+                writer,
+                problem_id,
+                proposed,
+                str(info.get("ci_class") or ""),
+                change_number=change_number,
+            )
         return changed
     record = run_change(
         settings,
@@ -545,20 +552,35 @@ def _entry(row: dict[str, Any]) -> FixCatalogEntry:
     )
 
 
-def _close_code(settings: Settings, change_id: str) -> str:
+def _change_close(settings: Settings, change_id: str) -> tuple[str, str]:
+    """The close code and the change number, read as the change user."""
     with open_client(settings, settings.sn_agent_user, settings.sn_agent_password) as agent:
         try:
             row = agent.get_record(
                 "change_request",
                 change_id,
-                fields=["close_code"],
+                fields=["close_code", "number"],
             )
         except ServiceNowError as exc:
             raise http_failure("change read", exc) from None
-    return str(row.get("close_code") or "")
+    return str(row.get("close_code") or ""), str(row.get("number") or "")
 
 
-def _failed_fix(writer: Any, problem_id: str, mechanism: str, ci_class: str) -> None:
+def fix_failed_facts(change_number: str, title: str) -> str:
+    """The failed change and the catalog entry that was tried."""
+    change = " ".join(change_number.split()) or "not recorded"
+    entry = " ".join(title.split()) or "not recorded"
+    return f"Change {change} failed. Catalog entry {entry}."
+
+
+def _failed_fix(
+    writer: Any,
+    problem_id: str,
+    mechanism: str,
+    ci_class: str,
+    *,
+    change_number: str,
+) -> None:
     """Reopen the problem, record the attempt, and hold when no other entry exists."""
     state = reopen_problem(writer, _hooks.base_uri, problem_id)
     _result["problem_state"] = state
@@ -568,7 +590,8 @@ def _failed_fix(writer: Any, problem_id: str, mechanism: str, ci_class: str) -> 
     print(f"case catalog rows={len(rows)}")
     if len(rows) != 1 or next_fix(mechanism, ci_class, {(mechanism, ci_class)}) != HOLD_FIX_FAILED:
         raise WorldError(f"catalog rows for the failed fix={len(rows)}")
-    note(writer, problem_id, hold_line(HOLD_FIX_FAILED, ""))
+    title = str(rows[0].get("title") or "")
+    note(writer, problem_id, hold_line(HOLD_FIX_FAILED, fix_failed_facts(change_number, title)))
     raise WorldError(f"hold {HOLD_FIX_FAILED}")
 
 

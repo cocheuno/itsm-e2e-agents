@@ -255,6 +255,39 @@ def finish_owned(
         raise caught
 
 
+def publish_case(settings: Settings, label: str) -> None:
+    """Export the case and capture its rows. Capture still runs when export fails."""
+    from e2e.reports.case_export import export_if_requested
+    from e2e.reports.metric_capture import capture_if_requested, note_capture_failure
+
+    export_error: BaseException | None = None
+    try:
+        export_if_requested(settings, label)
+    except BaseException as exc:
+        export_error = exc
+    try:
+        capture_if_requested(settings, label)
+    except BaseException as exc:
+        setattr(exc, "publish_kind", "capture")
+        if export_error is None:
+            raise
+        note_capture_failure(exc)
+    if export_error is not None:
+        setattr(export_error, "publish_kind", "export")
+        raise export_error
+
+
+def note_publish_failure(exc: BaseException) -> None:
+    """Print the export or capture failure and keep the scenario error."""
+    from e2e.reports.case_export import note_export_failure
+    from e2e.reports.metric_capture import note_capture_failure
+
+    if getattr(exc, "publish_kind", "") == "capture":
+        note_capture_failure(exc)
+        return
+    note_export_failure(exc)
+
+
 def run_cleaned(
     settings: Settings,
     threads: list[str],
@@ -273,11 +306,27 @@ def run_cleaned(
     clear_delivered()
     reset_simulator()
     correlations: list[str] = []
+
+    def work(created: list[str]) -> None:
+        caught: BaseException | None = None
+        try:
+            body(created)
+        except BaseException as exc:
+            caught = exc
+        try:
+            publish_case(settings, label)
+        except BaseException as exc:
+            if caught is None:
+                raise
+            note_publish_failure(exc)
+        if caught is not None:
+            raise caught
+
     try:
         finish_owned(
             lambda: require_seeded(settings, label, "before"),
             lambda: _snapshot(settings),
-            lambda: body(correlations),
+            lambda: work(correlations),
             lambda keep: _cleanup(settings, threads, keep, correlations),
             lambda: require_seeded(settings, label, "after"),
         )

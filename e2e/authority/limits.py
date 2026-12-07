@@ -45,6 +45,9 @@ class Ledger:
     kill_switch: bool
     open_priority: int
     readable: bool
+    breaker_evidence: tuple[str, ...] = ()
+    seven_day_changes: tuple[str, ...] = ()
+    open_ci_changes: tuple[str, ...] = ()
 
 
 def rebuild(
@@ -72,6 +75,7 @@ def rebuild(
                 "cmdb_ci",
                 "state",
                 "type",
+                "number",
                 "close_code",
                 "closed_at",
                 "start_date",
@@ -92,6 +96,10 @@ def rebuild(
     open_on_ci = 0
     breaker = False
     rollback_ids: list[str] = []
+    rollback_rows: dict[str, dict[str, Any]] = {}
+    week_changes: list[str] = []
+    open_changes: list[str] = []
+    breaker_lines: list[str] = []
     for row in ours:
         change_id = str(row.get("sys_id") or "")
         if subject_id and change_id == subject_id:
@@ -104,11 +112,16 @@ def rebuild(
         info = world.ci_index.get(name, {})
         if str(info.get("service") or "") != service:
             continue
+        label = _change_label(row)
         moment = _moment(row)
         if moment is not None and week <= moment <= now:
             approved_on_service += 1
+            if label:
+                week_changes.append(label)
         if str(row.get("state") or "") != "3" and name == ci_name:
             open_on_ci += 1
+            if label:
+                open_changes.append(label)
         closed = stamp(row.get("closed_at"))
         if (
             str(row.get("close_code") or "") == "unsuccessful"
@@ -116,12 +129,36 @@ def rebuild(
             and breaker_start <= parse_utc(closed) <= now
         ):
             breaker = True
+            if label:
+                ended = _window_end(parse_utc(closed), breaker_days)
+                breaker_lines.append(
+                    f"{label} closed unsuccessful. The window ends {ended}."
+                )
         started = stamp(row.get("start_date"))
         if started and breaker_start <= parse_utc(started) <= now:
             rollback_ids.append(change_id)
-    rollback_open, rollback_readable = _rollback_open(client, rollback_ids)
+            rollback_rows[change_id] = row
+    marked, rollback_open, rollback_readable = _rollback_marked(client, rollback_ids)
     if rollback_open:
         breaker = True
+        named = False
+        for change_id in rollback_ids:
+            if change_id not in marked:
+                continue
+            row = rollback_rows.get(change_id) or {}
+            label = _change_label(row)
+            started = stamp(row.get("start_date"))
+            if not label or not started:
+                continue
+            ended = _window_end(parse_utc(started), breaker_days)
+            breaker_lines.append(
+                f"{label} recorded a failed rollback. The window ends {ended}."
+            )
+            named = True
+        if not named:
+            breaker_lines.append(
+                "A failed rollback was recorded. The journal row did not name the change."
+            )
     tier = _tier(world, ci_name)
     impacted = 1 if service else 0
     priority, readable = open_priority_count(client, world, service)
@@ -135,6 +172,9 @@ def rebuild(
         kill_switch=not approvals_enabled(),
         open_priority=priority,
         readable=readable,
+        breaker_evidence=tuple(breaker_lines),
+        seven_day_changes=tuple(week_changes),
+        open_ci_changes=tuple(open_changes),
     )
 
 
@@ -202,24 +242,48 @@ def cap_clause(ledger: Ledger, risk: str) -> str:
     return ""
 
 
-def _rollback_open(client: Any, change_ids: list[str]) -> tuple[bool, bool]:
-    """Whether one of these changes recorded a failed rollback.
+def _rollback_marked(client: Any, change_ids: list[str]) -> tuple[set[str], bool, bool]:
+    """The changes whose journal records a failed rollback.
 
-    The second value is false when the journal could not be read.
+    The second value is true when at least one note records it. The third is
+    false when the journal could not be read. A note with no element id names
+    the change only when the query had one change.
     """
     usable = [item for item in change_ids if len(item) == 32]
     if not usable:
-        return False, True
+        return set(), False, True
     try:
         rows = client.get_table(
             "sys_journal_field",
             query="name=change_request^element=work_notes^element_idIN" + ",".join(usable),
-            fields=["value"],
+            fields=["value", "element_id"],
             limit=80,
         )
     except ServiceNowError:
-        return False, False
-    return any(rollback_marked(str(row.get("value") or "")) for row in rows), True
+        return set(), False, False
+    marked = [row for row in rows if rollback_marked(str(row.get("value") or ""))]
+    if not marked:
+        return set(), False, True
+    named = {
+        str(row.get("element_id") or "")
+        for row in marked
+        if len(str(row.get("element_id") or "")) == 32
+    }
+    if not named and len(usable) == 1:
+        named = set(usable)
+    return named, True, True
+
+
+def _change_label(row: dict[str, Any]) -> str:
+    number = str(row.get("number") or "").strip()
+    if number:
+        return number
+    return str(row.get("correlation_id") or "").strip()
+
+
+def _window_end(moment: datetime, days: int) -> str:
+    """The last instant at which a failure at ``moment`` keeps the breaker open."""
+    return (moment + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _tier(world: DecisionWorld, ci_name: str) -> int:

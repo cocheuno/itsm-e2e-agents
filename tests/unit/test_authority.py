@@ -8,6 +8,7 @@ from e2e.authority.change import (
     _authored,
     _caps,
     _clock,
+    _delegation_detail,
     _limit_hold,
     _linked,
     _outcome,
@@ -15,7 +16,9 @@ from e2e.authority.change import (
     _risk_impact,
     _switch,
     _window,
+    cap_detail,
     checklist_result,
+    criterion_detail,
     forced_unreadable,
     plans_result,
     problem_result,
@@ -398,8 +401,51 @@ def test_a_failed_rollback_note_opens_the_breaker() -> None:
     opened = ledger(note, "d" * 32)
     assert opened.breaker_open
     assert opened.readable
+    assert opened.breaker_evidence == (
+        "SYN-E2E-E2E-abcdef12-CHG-1 recorded a failed rollback. "
+        "The window ends 2026-11-06 00:00:00.",
+    )
     assert not ledger("[agent:deployment] rolled_back: verified", "d" * 32).breaker_open
     assert not ledger(note, change_id).breaker_open
+
+
+def test_hold_notes_name_the_facts_behind_the_code() -> None:
+    counted = _ledger(approved_on_service=2, seven_day_changes=("CHG1", "CHG2"))
+    reason, detail = _limit_hold(counted, "4")
+    assert reason == AUTONOMY_CAP
+    line = hold_line(AUTONOMY_CAP, detail)
+    assert "Hold autonomy_cap. auto_approved_normal_per_service_per_7_days" in line
+    assert "Changes counted: CHG1, CHG2." in line
+    opened = _ledger(open_on_ci=1, open_ci_changes=("CHG3",))
+    assert cap_detail("open_auto_approved_per_ci", opened) == (
+        "open_auto_approved_per_ci. Changes counted: CHG3."
+    )
+    assert cap_detail("blast_radius_max_services", opened) == "blast_radius_max_services"
+    assert criterion_detail(["plan_quality"]) == "Criterion plan_quality."
+    assert criterion_detail(["plan_quality", "conflict_freeze_lead"]) == (
+        "Criteria plan_quality, conflict_freeze_lead."
+    )
+    unread = _outcome(_eight(plan_quality="unreadable"))
+    assert unread.detail == "Criterion plan_quality."
+    assert hold_line(CRITERION_UNREADABLE, unread.detail).startswith(
+        "Hold criterion_unreadable. Criterion plan_quality."
+    )
+    evidence = "CHG9 closed unsuccessful. The window ends 2026-12-21 01:30:58."
+    broken = _ledger(breaker_open=True, breaker_evidence=(evidence,))
+    reason, detail = _limit_hold(broken, "4")
+    decision = _outcome(
+        _eight(kill_switch_breaker="fail"),
+        limit_reason=reason,
+        detail=detail,
+    )
+    assert decision.reason == BREAKER_OPEN
+    assert decision.detail == evidence
+    assert "CHG9" in hold_line(BREAKER_OPEN, decision.detail)
+    assert "window ends" in hold_line(BREAKER_OPEN, decision.detail)
+    assert _delegation_detail("standard", "4") == "Criterion change type."
+    assert _delegation_detail("normal", "9") == "Criterion risk."
+    assert _delegation_detail("emergency", "1") == ""
+    assert _delegation_detail("normal", "4") == ""
 
 
 def test_runtime_modules_do_not_import_test_helpers() -> None:

@@ -44,6 +44,11 @@ def build_ground_truth() -> dict[str, Any]:
         detail = "; ".join(problems)
         raise RuntimeError(f"offline backtest stopped the seed: {detail}")
     full = backtest["reports"]["full"]
+    holds = {
+        "D08": HOLD_RCA_UNCONFIRMED,
+        "C11": HOLD_RCA_UNCONFIRMED,
+        "E05": HOLD_FIX_FAILED,
+    }
     return {
         "seed": SEED,
         "anchor": ANCHOR,
@@ -67,11 +72,7 @@ def build_ground_truth() -> dict[str, Any]:
         "false_positives": full["false_positives"],
         "history_peaks": backtest["history_peaks"],
         "thresholds": backtest["thresholds"],
-        "holds": {
-            "D08": HOLD_RCA_UNCONFIRMED,
-            "C11": HOLD_RCA_UNCONFIRMED,
-            "E05": HOLD_FIX_FAILED,
-        },
+        "holds": holds,
     }
 
 

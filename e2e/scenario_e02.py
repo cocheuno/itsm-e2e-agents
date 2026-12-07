@@ -22,8 +22,8 @@ from e2e.errors import WorldError
 from e2e.guard import assert_run_quiet, deployment_incident_ids, latest_incident_stamp
 from e2e.instance import http_failure, open_client
 from e2e.paths import repo_root
+from e2e.scenario_common import note_publish_failure, publish_case, reset_simulator
 from e2e.scenario_common import print_decision as _print_decision
-from e2e.scenario_common import reset_simulator
 from e2e.scenario_records import delete_exact_changes, delete_scenario_threads, delete_unkept
 from e2e.settings import Settings
 from e2e.simulator.deliver import delete_staging, deliver_arrivals
@@ -65,6 +65,14 @@ def run(settings: Settings, threads: list[str]) -> None:
         _execute(settings, threads, correlations)
     except BaseException as exc:
         caught = exc
+    if keep is not None:
+        try:
+            publish_case(settings, "E02")
+        except BaseException as exc:
+            if caught is None:
+                caught = exc
+            else:
+                note_publish_failure(exc)
     try:
         if keep is not None:
             _cleanup(settings, threads, keep, correlations)

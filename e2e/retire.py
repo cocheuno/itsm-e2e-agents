@@ -3,8 +3,13 @@
 The caller passes sys_ids. Each row is read again. A row is deleted only when
 it carries this build's marker or its sys_id is in a manifest. The markers are
 ``e2e-``, ``syn-e2e``, ``syne2e``, and ``u_syn_e2e``, plus an exact
-``correlation_id`` of ``SYN-S01-``, ``SYN-S02-``, or ``SYN-PROBE-CI-`` and 8
-hex digits. A mention of that thread in another field is not a marker.
+``correlation_id`` for a change-repository live thread: ``SYN-S01-``,
+``SYN-S02-``, ``SYN-S02C-``, ``SYN-S03-``, ``SYN-S04A-``, ``SYN-S04B-``,
+``SYN-S05-``, ``SYN-S06-``, ``SYN-S07-``, ``SYN-S08C-``, or ``SYN-S08I-``
+and 8 hex digits; a ``SYN-S06-`` thread plus ``-syn-store-`` and a CI slug;
+``SYN-PROBE-CI-`` and 8 hex digits; or the exact trigger
+``SYN-SCN-S05-trigger``. A mention of that thread in another field is not a
+marker.
 ``SYN-PROBE`` text is not a marker. A discover user is owned only when
 ``user_name`` is ``syn.probe.approver``, ``syn.probe.incident``, or
 ``syn.probe.problem`` and ``first_name`` is ``SYN-PROBE``. A discover probe
@@ -29,7 +34,14 @@ from e2e.paths import manifest_path, repo_root
 
 _MARKERS = ("e2e-", "syn-e2e", "syne2e", "u_syn_e2e")
 # Exact correlation only. A mention in another field is not enough.
-_OWNED_THREAD = re.compile(r"SYN-(?:S01|S02|PROBE-CI)-[0-9a-f]{8}\Z")
+_OWNED_THREAD = re.compile(
+    r"SYN-(?:"
+    r"S01-[0-9a-f]{8}|S02-[0-9a-f]{8}|S02C-[0-9a-f]{8}|S03-[0-9a-f]{8}|"
+    r"S04A-[0-9a-f]{8}|S04B-[0-9a-f]{8}|S05-[0-9a-f]{8}|"
+    r"S06-[0-9a-f]{8}(?:-syn-store-[a-z0-9-]+)?|S07-[0-9a-f]{8}|"
+    r"S08C-[0-9a-f]{8}|S08I-[0-9a-f]{8}|PROBE-CI-[0-9a-f]{8}|SCN-S05-trigger"
+    r")\Z"
+)
 _DISCOVER_USERS = frozenset(
     {"syn.probe.approver", "syn.probe.incident", "syn.probe.problem"}
 )

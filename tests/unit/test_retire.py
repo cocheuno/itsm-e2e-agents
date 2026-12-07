@@ -285,6 +285,60 @@ def test_s02_and_affected_ci_threads_are_exact() -> None:
     assert client.deleted == [("change_request", s02), ("change_request", affected)]
 
 
+def test_change_scenario_threads_are_exact() -> None:
+    owned = {
+        "s02c": "SYN-S02C-eed18074",
+        "s03": "SYN-S03-eed18074",
+        "s04a": "SYN-S04A-eed18074",
+        "s04b": "SYN-S04B-eed18074",
+        "s05": "SYN-S05-eed18074",
+        "s06": "SYN-S06-eed18074",
+        "member": "SYN-S06-eed18074-syn-store-web",
+        "s07": "SYN-S07-eed18074",
+        "s08c": "SYN-S08C-eed18074",
+        "s08i": "SYN-S08I-eed18074",
+        "trigger": "SYN-SCN-S05-trigger",
+    }
+    refused = (
+        "SYN-S03-eed1807",
+        "SYN-S06-eed18074-other",
+        "SYN-S06-eed18074-syn-store-",
+        "SYN-S09-eed18074",
+        "SYN-CHG-eed18074",
+        "SYN-REL-eed18074",
+        "SYN-SCN-S05-trigger-extra",
+    )
+    rows: dict[tuple[str, str], dict[str, str]] = {}
+    ids: list[str] = []
+    for index, correlation in enumerate(owned.values()):
+        sys_id = f"{index + 1:032x}"[-32:]
+        ids.append(sys_id)
+        rows[("change_request", sys_id)] = {
+            "sys_id": sys_id,
+            "correlation_id": correlation,
+        }
+    mention = "a" * 32
+    rows[("kb_category", mention)] = {
+        "sys_id": mention,
+        "label": "note SYN-S03-eed18074",
+    }
+    for index, correlation in enumerate(refused):
+        sys_id = f"{index + 20:032x}"[-32:]
+        rows[("change_request", sys_id)] = {
+            "sys_id": sys_id,
+            "correlation_id": correlation,
+        }
+    client = _Fake(rows)
+    assert delete_owned(client, "change_request", ids, manifest=set()) == len(ids)
+    with pytest.raises(WorldError, match="delete refused"):
+        delete_owned(client, "kb_category", [mention], manifest=set())
+    for key, row in rows.items():
+        if row.get("correlation_id") in refused:
+            with pytest.raises(WorldError, match="delete refused"):
+                delete_owned(client, "change_request", [key[1]], manifest=set())
+    assert len(client.deleted) == len(ids)
+
+
 def test_s01_cleanup_uses_the_helper() -> None:
     root = Path(__file__).resolve().parents[2]
     text = (root / "tests" / "live" / "s01_gate.py").read_text(encoding="utf-8")

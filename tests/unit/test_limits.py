@@ -102,3 +102,24 @@ def test_two_other_approvals_in_the_week_block() -> None:
         closed("f" * 32, "SYN-E2E-E2E-dddddddd-CHG-1", "2026-11-06 04:00:00"),
     ]
     assert _caps(changes, _SUBJECT) == "fail"
+
+
+def test_an_unsuccessful_close_names_the_change_and_the_window() -> None:
+    row = _change("e" * 32, "SYN-E2E-E2E-eeeeeeee-CHG-1", state="3")
+    row["close_code"] = "unsuccessful"
+    row["closed_at"] = "2026-11-08 04:00:00"
+    row["number"] = "CHG0009"
+    row["start_date"] = ""
+    ledger = rebuild(
+        _Client([row]),
+        _world(),
+        ci_name="syn-store-checkout",
+        service="SYN Online Store",
+        now=_NOW,
+        authority_user=_AUTHORITY,
+        subject_id=_SUBJECT,
+    )
+    assert ledger.breaker_open
+    assert ledger.breaker_evidence == (
+        "CHG0009 closed unsuccessful. The window ends 2026-11-22 04:00:00.",
+    )
